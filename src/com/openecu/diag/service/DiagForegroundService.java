@@ -80,6 +80,7 @@ public class DiagForegroundService extends Service {
 
     private volatile boolean ttsHudEnabled = false;
     private volatile boolean ttsKnockAlert = true;
+    private volatile double idleInjMs = 3.0;
     private volatile long lastTtsHudMs = 0;
     private volatile long lastTtsKnockMs = 0;
 
@@ -94,10 +95,12 @@ public class DiagForegroundService extends Service {
     private int[] balSpikes200 = new int[4];
     private int[] balSpikes400 = new int[4];
 
-    // Live RPMxMAP coverage for active session
+    // Live RPMxMAP & Landi Renzo Omegas (RPMxInjMs) coverage for active session
     private final Object hmLock = new Object();
     private final int[][] liveHmN = new int[8][7];
     private final double[][] liveHmSum = new double[8][7];
+    private final int[][] liveOmN = new int[12][10];
+    private final double[][] liveOmSum = new double[12][10];
 
     // One-shot command results
     private volatile JSONObject lastDtcResult = new JSONObject();
@@ -181,6 +184,12 @@ public class DiagForegroundService extends Service {
         this.ttsKnockAlert = knockAlert;
     }
 
+    public void setIdleInjMs(double ms) {
+        if (ms >= 1.5 && ms <= 6.0) this.idleInjMs = ms;
+    }
+
+    public double getIdleInjMs() { return idleInjMs; }
+
     public void startMode(Mode targetMode) {
         if (targetMode != Mode.IDLE) {
             ensureForeground("Connecting to " + activeMac + "...");
@@ -246,6 +255,12 @@ public class DiagForegroundService extends Service {
                 for (int c = 0; c < 7; c++) {
                     liveHmN[r][c] = 0;
                     liveHmSum[r][c] = 0;
+                }
+            }
+            for (int r = 0; r < 12; r++) {
+                for (int c = 0; c < 10; c++) {
+                    liveOmN[r][c] = 0;
+                    liveOmSum[r][c] = 0;
                 }
             }
         }
@@ -419,6 +434,7 @@ public class DiagForegroundService extends Service {
                 } else {
                     TelemetryFrame fr = prof.pollTelemetry(elm, sessionStartMs);
                     if (fr != null) {
+                        fr.injMs = TelemetryFrame.estimateInjMs(fr.loadPct, fr.stftPct, fr.ltftPct, fr.dfco, idleInjMs);
                         latestFrame = fr;
                         lastGoodFrameMs = fr.tsMs;
                         stallAlertSent = false;
@@ -491,16 +507,22 @@ public class DiagForegroundService extends Service {
     }
 
     private void updateLiveHeatmap(TelemetryFrame fr) {
-        if (fr.ectC < 70 || !fr.closedLoop || fr.dfco || fr.rpm < 650) return;
+        if (fr.ectC < 70 || !fr.closedLoop || fr.dfco || fr.rpm < 600) return;
         int[] rpmEdges = {650, 1100, 1600, 2100, 2600, 3200, 3800, 4500, 6500};
         int[] mapEdges = {20, 35, 45, 55, 65, 75, 85, 106};
         int ri = -1, mi = -1;
         for (int i = 0; i < 8; i++) if (fr.rpm >= rpmEdges[i] && fr.rpm < rpmEdges[i + 1]) { ri = i; break; }
         for (int i = 0; i < 7; i++) if (fr.mapKpa >= mapEdges[i] && fr.mapKpa < mapEdges[i + 1]) { mi = i; break; }
-        if (ri >= 0 && mi >= 0) {
-            synchronized (hmLock) {
+        int ori = LogRepository.findNearestRpmBin(fr.rpm);
+        int oii = LogRepository.findInjBin(fr.injMs);
+        synchronized (hmLock) {
+            if (ri >= 0 && mi >= 0) {
                 liveHmN[ri][mi]++;
                 liveHmSum[ri][mi] += (fr.stftPct + fr.ltftPct);
+            }
+            if (ori >= 0 && oii >= 0) {
+                liveOmN[ori][oii]++;
+                liveOmSum[ori][oii] += (fr.stftPct + fr.ltftPct);
             }
         }
     }
@@ -581,6 +603,7 @@ public class DiagForegroundService extends Service {
             j.put("commandBusy", commandBusy);
             j.put("ttsHud", ttsHudEnabled);
             j.put("ttsKnock", ttsKnockAlert);
+            j.put("idleInjMs", idleInjMs);
 
             long ageMs = (lastGoodFrameMs > 0) ? Math.max(0, System.currentTimeMillis() - lastGoodFrameMs) : -1;
             j.put("ageSec", ageMs >= 0 ? Math.round(ageMs / 100.0) / 10.0 : -1);
@@ -621,6 +644,19 @@ public class DiagForegroundService extends Service {
                     hm.put(row);
                 }
                 j.put("liveHeatmap", hm);
+
+                JSONArray om = new JSONArray();
+                for (int r = 0; r < 12; r++) {
+                    JSONArray row = new JSONArray();
+                    for (int c = 0; c < 10; c++) {
+                        JSONObject cell = new JSONObject();
+                        cell.put("n", liveOmN[r][c]);
+                        cell.put("avg", liveOmN[r][c] > 0 ? Math.round((liveOmSum[r][c] / liveOmN[r][c]) * 10.0) / 10.0 : JSONObject.NULL);
+                        row.put(cell);
+                    }
+                    om.put(row);
+                }
+                j.put("liveOmegasHeatmap", om);
             }
 
             j.put("dtcResult", lastDtcResult);

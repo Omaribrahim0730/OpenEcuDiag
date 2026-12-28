@@ -208,10 +208,36 @@ public class LogRepository {
         }
     }
 
+    // Landi Renzo Omegas breakpoints: 12 RPM rows x 10 Inj-ms columns
+    public static final double[] OMEGAS_RPM_CENTERS = {750, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000};
+    public static final double[] OMEGAS_INJ_EDGES   = {1.5, 2.25, 2.75, 3.25, 4.0, 5.25, 7.0, 9.0, 11.0, 13.0, 25.0};
+
+    public static int findNearestRpmBin(double rpm) {
+        if (rpm < 550) return -1;
+        int best = 0;
+        double bestDist = Math.abs(rpm - OMEGAS_RPM_CENTERS[0]);
+        for (int i = 1; i < OMEGAS_RPM_CENTERS.length; i++) {
+            double d = Math.abs(rpm - OMEGAS_RPM_CENTERS[i]);
+            if (d < bestDist) { bestDist = d; best = i; }
+        }
+        return best;
+    }
+
+    public static int findInjBin(double injMs) {
+        for (int i = 0; i < OMEGAS_INJ_EDGES.length - 1; i++) {
+            if (injMs >= OMEGAS_INJ_EDGES[i] && injMs < OMEGAS_INJ_EDGES[i + 1]) return i;
+        }
+        return (injMs >= OMEGAS_INJ_EDGES[OMEGAS_INJ_EDGES.length - 1]) ? (OMEGAS_INJ_EDGES.length - 2) : -1;
+    }
+
     /**
-     * Full native analysis + downsampled chart data + RPMxMAP CNG heatmap for any log file.
+     * Full native analysis + downsampled chart data + Landi Renzo Omegas (RPM x Inj ms) & (RPM x MAP) heatmaps.
      */
     public JSONObject analyzeLog(String filename, int maxChartPts) {
+        return analyzeLog(filename, maxChartPts, 3.0);
+    }
+
+    public JSONObject analyzeLog(String filename, int maxChartPts, double idleInjMs) {
         JSONObject res = new JSONObject();
         File f = safeResolve(filename);
         if (f == null || !f.exists()) {
@@ -260,6 +286,10 @@ public class LogRepository {
             int[] mapEdges = {20, 35, 45, 55, 65, 75, 85, 106};
             int[][] hmN = new int[8][7];
             double[][] hmSum = new double[8][7];
+
+            // Landi Renzo Omegas heatmap: 12 RPM x 10 Inj-ms
+            int[][] omN = new int[12][10];
+            double[][] omSum = new double[12][10];
 
             int fanCycles = 0;
             boolean prevFan = false;
@@ -323,13 +353,20 @@ public class LogRepository {
                     }
                 }
 
-                // Heatmap (warm closed-loop, not DFCO)
-                if (fr.ectC >= 70 && fr.closedLoop && !fr.dfco && fr.rpm >= 650) {
+                // Heatmaps (warm closed-loop, not DFCO)
+                if (fr.ectC >= 70 && fr.closedLoop && !fr.dfco && fr.rpm >= 600) {
                     int ri = findBin(fr.rpm, rpmEdges);
                     int mi = findBin(fr.mapKpa, mapEdges);
                     if (ri >= 0 && mi >= 0) {
                         hmN[ri][mi]++;
                         hmSum[ri][mi] += (fr.stftPct + fr.ltftPct);
+                    }
+                    double inj = TelemetryFrame.estimateInjMs(fr.loadPct, fr.stftPct, fr.ltftPct, fr.dfco, idleInjMs);
+                    int ori = findNearestRpmBin(fr.rpm);
+                    int oii = findInjBin(inj);
+                    if (ori >= 0 && oii >= 0) {
+                        omN[ori][oii]++;
+                        omSum[ori][oii] += (fr.stftPct + fr.ltftPct);
                     }
                 }
 
@@ -434,6 +471,20 @@ public class LogRepository {
                 hmRows.put(row);
             }
             res.put("heatmap", hmRows);
+
+            // Landi Renzo Omegas (12 RPM x 10 Inj-ms) Heatmap JSON
+            JSONArray omRows = new JSONArray();
+            for (int r = 0; r < 12; r++) {
+                JSONArray row = new JSONArray();
+                for (int c = 0; c < 10; c++) {
+                    JSONObject cell = new JSONObject();
+                    cell.put("n", omN[r][c]);
+                    cell.put("avg", omN[r][c] > 0 ? round1(omSum[r][c] / omN[r][c]) : JSONObject.NULL);
+                    row.put(cell);
+                }
+                omRows.put(row);
+            }
+            res.put("omegasHeatmap", omRows);
 
             // Downsampled chart points
             int step = Math.max(1, frames.size() / Math.max(100, maxChartPts));

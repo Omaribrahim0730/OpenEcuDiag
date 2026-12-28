@@ -140,6 +140,7 @@ public class MainActivity extends Activity {
                 sp.getString("note", "")
         );
         service.setTtsOptions(sp.getBoolean("ttsHud", false), sp.getBoolean("ttsKnock", true));
+        service.setIdleInjMs(sp.getFloat("idleInjMs", 3.0f));
     }
 
     private LogRepository repo() {
@@ -264,8 +265,20 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void setIdleInjMs(double ms) {
+            try {
+                if (ms < 1.5 || ms > 6.0) return;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putFloat("idleInjMs", (float) ms).apply();
+                if (bound && service != null) service.setIdleInjMs(ms);
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
         public String analyzeLog(String filename) {
-            try { return repo().analyzeLog(filename, 500).toString(); } catch (Throwable t) { return "{\"error\":\"" + esc(t.getMessage()) + "\"}"; }
+            try {
+                double idleMs = getSharedPreferences(PREFS, MODE_PRIVATE).getFloat("idleInjMs", 3.0f);
+                return repo().analyzeLog(filename, 500, idleMs).toString();
+            } catch (Throwable t) { return "{\"error\":\"" + esc(t.getMessage()) + "\"}"; }
         }
 
         @JavascriptInterface

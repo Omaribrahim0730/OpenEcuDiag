@@ -136,7 +136,7 @@
   <div class="grid4" style="margin-bottom:10px;">
     <div class="mini"><div id="vRpm" class="v">--</div><div class="k">RPM</div></div>
     <div class="mini"><div id="vMap" class="v">--</div><div class="k">MAP kPa</div></div>
-    <div class="mini"><div id="vMaf" class="v">--</div><div class="k">MAF kg/h</div></div>
+    <div class="mini"><div id="vInj" class="v c-cyan">--</div><div class="k">INJ ms*</div></div>
     <div class="mini"><div id="vLoad" class="v">--</div><div class="k">LOAD %</div></div>
     <div class="mini"><div id="vEct" class="v">--</div><div class="k">ECT °C</div></div>
     <div class="mini"><div id="vIat" class="v">--</div><div class="k">IAT °C</div></div>
@@ -238,24 +238,32 @@
   </div>
 </div>
 
-<!-- ==================== PAGE 4: CNG MAP & DIFF ==================== -->
+<!-- ==================== PAGE 4: CNG MAP (LANDI RENZO OMEGAS) ==================== -->
 <div id="pg-cng" class="page">
   <div class="card">
-    <div class="lbl">RPM × MAP Fuel Trim Heatmap (STFT + LTFT %)</div>
+    <div class="lbl">Landi Renzo Omegas — CNG Trim Map (STFT + LTFT %)</div>
+    <div class="row" style="margin-bottom:6px;">
+      <button id="hmAxisInj" class="btn sm" style="flex:1;" onclick="setHmAxis('INJ')">Inj Time (ms) — Omegas</button>
+      <button id="hmAxisMap" class="btn sec sm" style="flex:1;" onclick="setHmAxis('MAP')">MAP (kPa)</button>
+    </div>
     <div class="row" style="margin-bottom:8px;">
       <button id="hmLiveBtn" class="btn sm" style="flex:1;" onclick="setHmMode('LIVE')">Live Session</button>
       <button id="hmDiffBtn" class="btn sec sm" style="flex:1;" onclick="setHmMode('DIFF')">Petrol vs CNG Diff</button>
       <button class="btn sec sm" onclick="resetLiveHm()">↺</button>
+    </div>
+    <div class="row" style="margin-bottom:8px;background:var(--card2);padding:8px;border-radius:9px;border:1px solid var(--bdr);">
+      <span style="font-size:11px;color:var(--mut);flex:1;">Calibrate Warm Idle Petrol Inj (ms) to match Omegas:</span>
+      <input id="inIdleInj" type="number" step="0.1" min="1.5" max="6.0" value="3.0" style="width:74px;margin:0;padding:6px;" onchange="saveIdleInj()">
     </div>
     <div id="hmDiffPickers" style="display:none;margin-bottom:8px;">
       <label>Petrol Baseline Log:</label>
       <select id="selPetLog"></select>
       <label>CNG Target Log:</label>
       <select id="selCngLog"></select>
-      <button class="btn grn" style="width:100%;margin-top:8px;" onclick="computeCngDiff()">Calculate CNG Map Corrections</button>
+      <button class="btn grn" style="width:100%;margin-top:8px;" onclick="computeCngDiff()">Calculate Omegas K-Map Corrections</button>
     </div>
     <div id="hmLegend" style="font-size:11px;color:var(--mut);margin-bottom:6px;">
-      Green = ±3% | Yellow = ±4–8% | Red = &gt;8% (lean + / rich −). Cell shows avg % and (n).
+      Green = ±3% | Yellow = ±4–8% | Red = &gt;8% (+% = lean → raise Omegas K; −% = rich → lower K).
     </div>
     <div style="overflow-x:auto;" id="hmContainer"></div>
   </div>
@@ -345,6 +353,7 @@ const MAX_HUD = 100;
 let curTab = 'live';
 let fuelFilter = 'ALL';
 let hmMode = 'LIVE';
+let hmAxis = 'INJ'; // 'INJ' = Landi Renzo Omegas (RPM x Inj ms), 'MAP' = RPM x MAP
 let profiles = [];
 let lastAn = null;
 let cylSnap = null;
@@ -353,6 +362,8 @@ let activeChans = { rpm: true, map: true, stft: true, kr3: true, o2: false, ect:
 const CHAN_COLORS = { rpm:'#38bdf8', map:'#a78bfa', stft:'#facc15', kr3:'#f87171', kr4:'#fb923c', o2:'#22d3ee', ect:'#34d399', ign:'#f472b6', evap:'#94a3b8' };
 const RPM_LABELS = ['650-1.1k','1.1-1.6k','1.6-2.1k','2.1-2.6k','2.6-3.2k','3.2-3.8k','3.8-4.5k','4.5k+'];
 const MAP_LABELS = ['20-35','35-45','45-55','55-65','65-75','75-85','85+'];
+const OMEGAS_RPMS = ['750','1000','1500','2000','2500','3000','3500','4000','4500','5000','5500','6000'];
+const OMEGAS_INJS = ['2.0','2.5','3.0','3.5','4.5','6.0','8.0','10.0','12.0','14+'];
 let lastDtcTs = 0, lastInfoTs = 0;
 
 function go(tab) {
@@ -455,6 +466,7 @@ function pollState() {
       if (s.fuel) document.getElementById('selFuel').value = s.fuel;
       if (s.note) document.getElementById('inNote').value = s.note;
       ttsHud = !!s.ttsHud; ttsKr = !!s.ttsKnock;
+      if (s.idleInjMs) document.getElementById('inIdleInj').value = Number(s.idleInjMs).toFixed(1);
       updateTtsButtons();
       const po = profiles.find(x => x.id === s.profileId);
       document.getElementById('profDesc').textContent = po ? po.desc : '';
@@ -473,7 +485,10 @@ function pollState() {
 
     if (s.frame) renderLiveFrame(s.frame);
     if (curTab === 'cyl') renderCylBalance(s.balance, s.balanceStats);
-    if (curTab === 'cng' && hmMode === 'LIVE' && s.liveHeatmap) renderHeatmapTable(s.liveHeatmap, false);
+    if (curTab === 'cng' && hmMode === 'LIVE') {
+      if (hmAxis === 'INJ' && s.liveOmegasHeatmap) renderHeatmapTable(s.liveOmegasHeatmap, false, true);
+      else if (hmAxis === 'MAP' && s.liveHeatmap) renderHeatmapTable(s.liveHeatmap, false, false);
+    }
 
     if (s.dtcResult && s.dtcResult.ts && s.dtcResult.ts !== lastDtcTs) {
       lastDtcTs = s.dtcResult.ts;
@@ -513,7 +528,7 @@ function renderLiveFrame(f) {
 
   document.getElementById('vRpm').textContent = f.rpm;
   document.getElementById('vMap').textContent = f.map;
-  document.getElementById('vMaf').textContent = f.maf.toFixed(1);
+  document.getElementById('vInj').textContent = (f.injMs != null ? f.injMs.toFixed(1) : '--');
   document.getElementById('vLoad').textContent = f.load;
   document.getElementById('vEct').textContent = f.ect;
   document.getElementById('vIat').textContent = f.iat;
@@ -780,6 +795,19 @@ function renderLogChart() {
   ctx.fillText(`t: ${view[0].t}s → ${view[view.length-1].t}s`, 8, 16);
 }
 
+function setHmAxis(a) {
+  hmAxis = a;
+  document.getElementById('hmAxisInj').className = 'btn sm ' + (a==='INJ'?'':'sec');
+  document.getElementById('hmAxisMap').className = 'btn sm ' + (a==='MAP'?'':'sec');
+  if (hmMode === 'DIFF') computeCngDiff();
+}
+function saveIdleInj() {
+  const v = parseFloat(document.getElementById('inIdleInj').value);
+  if (!isNaN(v) && v >= 1.5 && v <= 6.0) {
+    B.setIdleInjMs(v);
+    if (hmMode === 'DIFF') computeCngDiff();
+  }
+}
 function setHmMode(m) {
   hmMode = m;
   document.getElementById('hmLiveBtn').className = 'btn sm ' + (m==='LIVE'?'':'sec');
@@ -813,11 +841,15 @@ function computeCngDiff() {
     const pAn = JSON.parse(B.analyzeLog(pName));
     const cAn = JSON.parse(B.analyzeLog(cName));
     if (pAn.error || cAn.error) { alert(pAn.error || cAn.error); return; }
+    const isOm = (hmAxis === 'INJ');
+    const pGrid = isOm ? pAn.omegasHeatmap : pAn.heatmap;
+    const cGrid = isOm ? cAn.omegasHeatmap : cAn.heatmap;
+    const rows = pGrid.length, cols = pGrid[0].length;
     const diff = [];
-    for (let r = 0; r < 8; r++) {
+    for (let r = 0; r < rows; r++) {
       const row = [];
-      for (let c = 0; c < 7; c++) {
-        const pc = pAn.heatmap[r][c], cc = cAn.heatmap[r][c];
+      for (let c = 0; c < cols; c++) {
+        const pc = pGrid[r][c], cc = cGrid[r][c];
         if (pc.n >= 3 && cc.n >= 3 && pc.avg !== null && cc.avg !== null) {
           row.push({ n: Math.min(pc.n, cc.n), avg: Math.round((cc.avg - pc.avg) * 10) / 10 });
         } else {
@@ -826,7 +858,7 @@ function computeCngDiff() {
       }
       diff.push(row);
     }
-    renderHeatmapTable(diff, true);
+    renderHeatmapTable(diff, true, isOm);
   } catch (e) {
     alert('Diff error: ' + e);
   }
@@ -841,12 +873,15 @@ window.handleAndroidBack = function() {
   return false;
 };
 
-function renderHeatmapTable(grid, isDiff) {
-  let h = '<table class="hm-table"><tr><th>RPM \\ MAP</th>' + MAP_LABELS.map(m => `<th>${m}</th>`).join('') + '</tr>';
-  for (let r = 0; r < 8; r++) {
-    h += `<tr><th>${RPM_LABELS[r]}</th>`;
-    for (let c = 0; c < 7; c++) {
-      const cell = grid[r][c];
+function renderHeatmapTable(grid, isDiff, isOmegas) {
+  const rLbls = isOmegas ? OMEGAS_RPMS : RPM_LABELS;
+  const cLbls = isOmegas ? OMEGAS_INJS : MAP_LABELS;
+  const corner = isOmegas ? 'RPM \\ ms' : 'RPM \\ MAP';
+  let h = `<table class="hm-table"><tr><th>${corner}</th>` + cLbls.map(m => `<th>${m}</th>`).join('') + '</tr>';
+  for (let r = 0; r < rLbls.length; r++) {
+    h += `<tr><th>${rLbls[r]}</th>`;
+    for (let c = 0; c < cLbls.length; c++) {
+      const cell = (grid[r] && grid[r][c]) ? grid[r][c] : null;
       if (!cell || cell.n === 0 || cell.avg === null) {
         h += '<td style="color:#334155;">—</td>';
       } else {
@@ -859,7 +894,7 @@ function renderHeatmapTable(grid, isDiff) {
     h += '</tr>';
   }
   h += '</table>';
-  if (isDiff) h = '<div style="font-size:11px;color:var(--cyan);margin-bottom:6px;">Showing <b>CNG − Petrol</b> trim diff (+% = CNG leaner than petrol → add gas in CNG map; −% = richer → reduce gas).</div>' + h;
+  if (isDiff) h = '<div style="font-size:11px;color:var(--cyan);margin-bottom:6px;">Showing <b>CNG − Petrol</b> diff: apply <b>+%</b> (increase Omegas K) or <b>−%</b> (decrease K) directly to the matching Omegas cell.</div>' + h;
   document.getElementById('hmContainer').innerHTML = h;
 }
 

@@ -27,6 +27,16 @@ public class TelemetryFrame {
     public int rka;
     public double o2V;
     public int evapFlow;
+    public double injMs;
+
+    public static double estimateInjMs(int loadPct, double stftPct, double ltftPct, boolean dfco, double idleInjMs) {
+        if (dfco || loadPct <= 0) return 0.0;
+        double deadMs = 0.65;
+        double calIdle = Math.max(1.5, Math.min(6.0, idleInjMs));
+        double slopePerLoad = (calIdle - deadMs) / 20.0; // calibrated at warm idle Load ~20%
+        double trimMul = Math.max(0.7, Math.min(1.35, 1.0 + (stftPct + ltftPct) / 100.0));
+        return Math.max(deadMs, deadMs + loadPct * slopePerLoad * trimMul);
+    }
 
     public boolean fanOn;
     public boolean inGear;
@@ -68,6 +78,7 @@ public class TelemetryFrame {
             j.put("rka", rka);
             j.put("o2", Math.round(o2V * 100.0) / 100.0);
             j.put("evap", evapFlow);
+            j.put("injMs", Math.round(injMs * 100.0) / 100.0);
             j.put("fan", fanOn);
             j.put("inGear", inGear);
             j.put("idleSw", idleSw);
