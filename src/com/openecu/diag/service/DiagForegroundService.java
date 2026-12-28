@@ -209,7 +209,8 @@ public class DiagForegroundService extends Service {
                     resetCylinderBalanceStats();
                 }
                 if (targetMode == Mode.LOGGING) {
-                    openLogWriter();
+                    closeLogWriter();
+                    activeLogName = "";
                     resetLiveHeatmap();
                     sessionSamples = 0;
                     sessionStartMs = System.currentTimeMillis();
@@ -423,9 +424,12 @@ public class DiagForegroundService extends Service {
                         stallAlertSent = false;
                         consecutiveErr = 0;
                         winCount++;
-                        if (m == Mode.LOGGING && logWriter != null) {
-                            LogRepository.appendFrame(logWriter, fr);
-                            sessionSamples++;
+                        if (m == Mode.LOGGING) {
+                            if (logWriter == null) openLogWriter();
+                            if (logWriter != null) {
+                                LogRepository.appendFrame(logWriter, fr);
+                                sessionSamples++;
+                            }
                         }
                         updateLiveHeatmap(fr);
                         handleTts(fr);
