@@ -220,6 +220,16 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void switchFuel(String fuel) {
+            try {
+                if (fuel == null || fuel.trim().isEmpty()) return;
+                String clean = fuel.trim().equalsIgnoreCase("CNG") ? "CNG" : "Petrol";
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("fuel", clean).apply();
+                if (bound && service != null) service.switchFuel(clean);
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
         public void setTts(boolean hudSpeak, boolean knockAlert) {
             try {
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit()
@@ -318,8 +328,13 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String analyzeLogWithOpts(String filename, double deadtimeMs, double fullLoadMs, int minEctC) {
+            return analyzeLogFull(filename, deadtimeMs, fullLoadMs, minEctC, "ALL");
+        }
+
+        @JavascriptInterface
+        public String analyzeLogFull(String filename, double deadtimeMs, double fullLoadMs, int minEctC, String fuelSubset) {
             try {
-                return repo().analyzeLog(filename, 500, deadtimeMs, fullLoadMs, minEctC).toString();
+                return repo().analyzeLog(filename, 500, deadtimeMs, fullLoadMs, minEctC, fuelSubset).toString();
             } catch (Throwable t) {
                 return "{\"error\":\"" + esc(t.getMessage()) + "\"}";
             }

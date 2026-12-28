@@ -117,6 +117,12 @@ public class LogRepository {
             try { fos.getFD().sync(); } catch (Throwable ignored) {}
         }
 
+        public synchronized void writeFuelMarker(long tsMs, String fuel) throws IOException {
+            if (closed || fos == null || fuel == null) return;
+            String hhmmss = timeFmt.format(new Date(tsMs));
+            writeRawLine("# FUEL " + hhmmss + " " + fuel.trim());
+        }
+
         public synchronized void writeFrame(TelemetryFrame f) throws IOException {
             if (closed || fos == null || f == null) return;
             String hhmmss = timeFmt.format(new Date(f.tsMs));
@@ -168,6 +174,7 @@ public class LogRepository {
             meta.put("format", "v2");
             w.writeRawLine("# META " + meta.toString());
             w.writeRawLine("# DATE " + dateStr);
+            w.writeRawLine("# FUEL " + timeStr + " " + (fuel != null && !fuel.isEmpty() ? fuel : "Petrol"));
             if (BoschMe797CheryA21Profile.ID.equals(profileId)) {
                 w.writeRawLine("time,elapsed_s,raw_2101_hex");
             } else {
@@ -310,14 +317,18 @@ public class LogRepository {
     }
 
     public JSONObject analyzeLog(String filename, int maxChartPts) {
-        return analyzeLog(filename, maxChartPts, 0.70, 11.5, 80);
+        return analyzeLog(filename, maxChartPts, 0.70, 11.5, 80, "ALL");
+    }
+
+    public JSONObject analyzeLog(String filename, int maxChartPts, double deadtimeMs, double fullLoadMs, int minEctC) {
+        return analyzeLog(filename, maxChartPts, deadtimeMs, fullLoadMs, minEctC, "ALL");
     }
 
     /**
      * Full native analysis + downsampled chart data + Flipped Landi Renzo Omegas (10 Inj x 12 RPM)
-     * and Single-Center MAP (10 MAP x 12 RPM) heatmaps with configurable Min ECT filter.
+     * and Single-Center MAP (10 MAP x 12 RPM) heatmaps with configurable Min ECT & Fuel subset filter.
      */
-    public JSONObject analyzeLog(String filename, int maxChartPts, double deadtimeMs, double fullLoadMs, int minEctC) {
+    public JSONObject analyzeLog(String filename, int maxChartPts, double deadtimeMs, double fullLoadMs, int minEctC, String fuelSubset) {
         JSONObject res = new JSONObject();
         File f = safeResolve(filename);
         if (f == null || !f.exists()) {
@@ -358,6 +369,16 @@ public class LogRepository {
             int[] zoneN = new int[5];
             double[] zoneKr3Max = new double[5];
             double[] zoneKr4Max = new double[5];
+
+            String fSub = (fuelSubset == null || fuelSubset.isEmpty()) ? "ALL" : fuelSubset.trim().toUpperCase(Locale.US);
+            int petrolFrames = 0, cngFrames = 0;
+            for (TelemetryFrame fr : frames) {
+                if (fr.fuel != null && fr.fuel.toUpperCase(Locale.US).contains("CNG")) cngFrames++;
+                else petrolFrames++;
+            }
+            res.put("petrolFrames", petrolFrames);
+            res.put("cngFrames", cngFrames);
+            res.put("fuelSubset", fSub);
 
             // Flipped Heatmaps:
             //   mapGrid: [10 MAP rows][12 RPM cols]
@@ -429,8 +450,11 @@ public class LogRepository {
                     }
                 }
 
-                // Heatmaps (respects configurable Min ECT filter, closed-loop, non-DFCO)
-                if (fr.ectC >= minEctC && fr.closedLoop && !fr.dfco && fr.rpm >= 550) {
+                // Heatmaps (respects configurable Min ECT filter, fuelSubset, closed-loop, non-DFCO)
+                boolean fuelOk = "ALL".equals(fSub)
+                        || ("CNG".equals(fSub) && fr.fuel != null && fr.fuel.toUpperCase(Locale.US).contains("CNG"))
+                        || ("PETROL".equals(fSub) && (fr.fuel == null || !fr.fuel.toUpperCase(Locale.US).contains("CNG")));
+                if (fuelOk && fr.ectC >= minEctC && fr.closedLoop && !fr.dfco && fr.rpm >= 550) {
                     mapFilteredSamples++;
                     int rpmCol = findNearestRpmBin(fr.rpm);
                     int mapRow = findNearestMapBin(fr.mapKpa);
@@ -585,6 +609,7 @@ public class LogRepository {
     public List<TelemetryFrame> parseAllFrames(File f) {
         List<TelemetryFrame> out = new ArrayList<>();
         String baseDate = null;
+        String currentFuel = guessFuelFromName(f.getName());
         long lastTsMs = -1;
         long dayOffsetMs = 0;
         SimpleDateFormat fullFmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US);
@@ -598,10 +623,17 @@ public class LogRepository {
                     baseDate = line.substring(7).trim();
                     continue;
                 }
+                if (line.startsWith("# FUEL ")) {
+                    String[] fp = line.substring(7).trim().split("\\s+");
+                    if (fp.length >= 2) currentFuel = fp[1].trim();
+                    else if (fp.length == 1 && !fp[0].isEmpty()) currentFuel = fp[0].trim();
+                    continue;
+                }
                 if (line.startsWith("# META ")) {
                     try {
                         JSONObject m = new JSONObject(line.substring(7).trim());
                         if (m.has("date")) baseDate = m.optString("date", baseDate);
+                        if (m.has("fuel")) currentFuel = m.optString("fuel", currentFuel);
                     } catch (Throwable ignored) {}
                     continue;
                 }
@@ -623,11 +655,15 @@ public class LogRepository {
 
                 if (p.length == 3 && p[2].length() >= 212) {
                     TelemetryFrame fr = BoschMe797CheryA21Profile.decode2101(p[2], ts, el);
-                    if (fr != null) out.add(fr);
+                    if (fr != null) {
+                        fr.fuel = currentFuel;
+                        out.add(fr);
+                    }
                 } else if (p.length >= 20) {
                     try {
                         TelemetryFrame fr = new TelemetryFrame();
                         fr.profileId = GenericObd2Profile.ID;
+                        fr.fuel = currentFuel;
                         fr.tsMs = ts;
                         fr.elapsedSec = el;
                         fr.rpm = Double.parseDouble(p[2]);

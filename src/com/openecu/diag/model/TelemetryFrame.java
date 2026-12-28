@@ -7,6 +7,7 @@ public class TelemetryFrame {
     public long tsMs;
     public double elapsedSec;
     public String profileId = "";
+    public String fuel = "Petrol";
     public String rawHex = "";
 
     public double rpm;
@@ -64,6 +65,7 @@ public class TelemetryFrame {
             j.put("ts", tsMs);
             j.put("t", Math.round(elapsedSec * 100.0) / 100.0);
             j.put("profile", profileId);
+            j.put("fuel", fuel);
             j.put("rpm", Math.round(rpm));
             j.put("idleTgt", idleTargetRpm);
             j.put("map", mapKpa);

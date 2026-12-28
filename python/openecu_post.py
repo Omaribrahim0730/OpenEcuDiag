@@ -96,6 +96,7 @@ def load_log(path: str, deadtime_ms: float = 0.70, full_load_ms: float = 11.5) -
     """Load either v2 (# DATE + HH:mm:ss.SSS) or legacy v1 (ts_ms) OpenECU Diag log."""
     meta: Dict = {}
     base_date: Optional[str] = None
+    cur_fuel = "CNG" if "cng" in os.path.basename(path).lower() else "Petrol"
     frames: List[Dict] = []
     last_ts_ms = -1
     day_offset_ms = 0
@@ -111,11 +112,20 @@ def load_log(path: str, deadtime_ms: float = 0.70, full_load_ms: float = 11.5) -
                     meta = json.loads(line[7:].strip())
                     if "date" in meta:
                         base_date = str(meta["date"])[:10]
+                    if "fuel" in meta:
+                        cur_fuel = str(meta["fuel"]).strip()
                 except Exception:
                     pass
                 continue
             if line.startswith("# DATE "):
                 base_date = line[7:].strip()[:10]
+                continue
+            if line.startswith("# FUEL "):
+                fp = line[7:].strip().split()
+                if len(fp) >= 2:
+                    cur_fuel = fp[1].strip()
+                elif len(fp) == 1:
+                    cur_fuel = fp[0].strip()
                 continue
             if line.startswith("#") or line.startswith("ts_ms") or line.startswith("time,"):
                 continue
@@ -157,6 +167,7 @@ def load_log(path: str, deadtime_ms: float = 0.70, full_load_ms: float = 11.5) -
             dec["ts_ms"] = ts_ms
             dec["time"] = time_str
             dec["elapsed_s"] = elapsed_s
+            dec["fuel"] = cur_fuel
             frames.append(dec)
 
     return meta, frames
@@ -166,12 +177,22 @@ def nearest_idx(val: float, centers: List[float]) -> int:
     return min(range(len(centers)), key=lambda i: abs(val - centers[i]))
 
 
-def build_grid(frames: List[Dict], axis: str = "inj", min_ect: int = 80) -> Tuple[List[List[Tuple[int, Optional[float]]]], int]:
+def filter_by_fuel(frames: List[Dict], fuel_opt: str) -> List[Dict]:
+    f = (fuel_opt or "all").lower()
+    if f == "all":
+        return frames
+    if f == "cng":
+        return [x for x in frames if "cng" in x.get("fuel", "").lower()]
+    return [x for x in frames if "cng" not in x.get("fuel", "").lower()]
+
+
+def build_grid(frames: List[Dict], axis: str = "inj", min_ect: int = 80, fuel_opt: str = "all") -> Tuple[List[List[Tuple[int, Optional[float]]]], int]:
     """
     Build flipped Landi Renzo Omegas grid:
       Rows (Y) = Inj ms (10) or MAP kPa (10)
       Cols (X) = RPM (12)
     """
+    frames = filter_by_fuel(frames, fuel_opt)
     y_centers = INJ_CENTERS if axis == "inj" else MAP_CENTERS
     sums = [[0.0] * len(RPM_CENTERS) for _ in y_centers]
     cnts = [[0] * len(RPM_CENTERS) for _ in y_centers]
@@ -244,15 +265,16 @@ def cmd_summary(args):
 
 def cmd_map(args):
     _, frames = load_log(args.log, args.deadtime, args.full_load)
-    grid, kept = build_grid(frames, args.axis, args.min_ect)
-    print_grid(grid, args.axis, f"{os.path.basename(args.log)} | {kept}/{len(frames)} frames (ECT >= {args.min_ect}C)")
+    grid, kept = build_grid(frames, args.axis, args.min_ect, args.fuel)
+    print_grid(grid, args.axis, f"{os.path.basename(args.log)} [{args.fuel.upper()}] | {kept}/{len(frames)} frames (ECT >= {args.min_ect}C)")
 
 
 def cmd_diff(args):
+    same = os.path.abspath(args.petrol) == os.path.abspath(args.cng)
     _, pf = load_log(args.petrol, args.deadtime, args.full_load)
     _, cf = load_log(args.cng, args.deadtime, args.full_load)
-    pg, pk = build_grid(pf, args.axis, args.min_ect)
-    cg, ck = build_grid(cf, args.axis, args.min_ect)
+    pg, pk = build_grid(pf, args.axis, args.min_ect, "petrol" if same else "all")
+    cg, ck = build_grid(cf, args.axis, args.min_ect, "cng" if same else "all")
     diff = []
     for r in range(len(pg)):
         row = []
@@ -272,7 +294,7 @@ def cmd_export_csv(args):
     if not frames:
         print("No valid frames to export.")
         return
-    cols = ["time", "elapsed_s", "rpm", "map_kpa", "maf_kgh", "load_pct", "inj_ms",
+    cols = ["time", "elapsed_s", "fuel", "rpm", "map_kpa", "maf_kgh", "load_pct", "inj_ms",
             "ect_c", "iat_c", "stft", "ltft", "rka", "o2_v", "ign_deg",
             "kr1", "kr2", "kr3", "kr4", "tps_pct", "app_pct", "vss_kmh",
             "evap_flow", "fan_on", "in_gear", "dfco", "closed_loop", "batt_v", "odo_km"]
@@ -297,6 +319,7 @@ def main():
     s2 = sub.add_parser("map", help="Print single-log Omegas (Inj x RPM) or MAP x RPM trim grid")
     s2.add_argument("log")
     s2.add_argument("--axis", choices=["inj", "map"], default="inj")
+    s2.add_argument("--fuel", choices=["all", "petrol", "cng"], default="all")
     s2.set_defaults(func=cmd_map)
 
     s3 = sub.add_parser("diff", help="Compare Petrol vs CNG logs (CNG - Petrol Omegas correction)")

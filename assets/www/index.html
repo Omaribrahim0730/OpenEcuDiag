@@ -39,6 +39,11 @@
   .btn { border: none; border-radius: 10px; padding: 10px 12px; font-weight: 700; font-size: 13px; color: #0a0e14; background: var(--cyan); cursor: pointer; flex: 1; text-align: center; }
   .btn:active { opacity: .78; }
   .btn.lg { padding: 14px 12px; font-size: 15px; border-radius: 12px; }
+  .fuel-switch { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+  .fuel-btn { border: 2px solid var(--bdr); border-radius: 12px; padding: 14px 8px; font-size: 16px; font-weight: 900; letter-spacing: .5px; background: var(--card2); color: var(--mut); cursor: pointer; text-align: center; transition: all .12s ease; }
+  .fuel-btn:active { transform: scale(.98); }
+  .fuel-btn.pet-on { background: linear-gradient(135deg, #f59e0b, #fb923c); color: #0a0e14; border-color: #fde68a; box-shadow: 0 0 14px rgba(245,158,11,.4); }
+  .fuel-btn.cng-on { background: linear-gradient(135deg, #16a34a, #22c55e); color: #052e16; border-color: #86efac; box-shadow: 0 0 14px rgba(34,197,94,.45); }
   .btn.red { background: var(--red); color: #0a0e14; }
   .btn.grn { background: var(--grn); color: #0a0e14; }
   .btn.yel { background: var(--yel); color: #0a0e14; }
@@ -99,13 +104,17 @@
 <!-- ==================== PAGE 1: HOME (LOGGER + DTCs) ==================== -->
 <div id="pg-live" class="page active">
   <div class="card">
-    <div class="row-between" style="margin-bottom:8px;">
-      <div class="lbl" style="margin:0;">Raw ECU Logger (119B • Crash-Safe fsync)</div>
-      <div class="row" style="gap:4px;">
-        <button id="qPet" class="pill on" style="cursor:pointer;" onclick="quickFuel('Petrol')">Petrol</button>
-        <button id="qCng" class="pill" style="cursor:pointer;" onclick="quickFuel('CNG')">CNG</button>
-      </div>
+    <div class="row-between" style="margin-bottom:6px;">
+      <div class="lbl" style="margin:0;">Active Fuel — Tap Anytime Mid-Drive</div>
+      <span id="fuelLogTag" style="font-size:10px;color:var(--mut);">Logs # FUEL marker live</span>
     </div>
+    <div class="fuel-switch">
+      <button id="qPet" class="fuel-btn pet-on" onclick="quickFuel('Petrol')">⛽ PETROL</button>
+      <button id="qCng" class="fuel-btn" onclick="quickFuel('CNG')">🟢 CNG</button>
+    </div>
+    <div id="fuelSwitchBanner" style="display:none;margin-bottom:8px;padding:6px 9px;border-radius:8px;background:rgba(34,197,94,.14);color:var(--grn);font-size:12px;font-weight:700;text-align:center;"></div>
+
+    <div class="lbl">Raw ECU Logger (119B • Crash-Safe fsync)</div>
     <div class="row" style="margin-bottom:8px;">
       <button id="btnStart" class="btn lg grn" onclick="setMode('LOGGING')">● START</button>
       <button id="btnStop" class="btn lg red" onclick="setMode('IDLE')">■ STOP</button>
@@ -267,10 +276,15 @@
 
     <!-- Single Log Picker -->
     <div id="hmSinglePickers" style="margin-top:8px;">
-      <label>Select Log to Inspect (e.g. Petrol trims or CNG trims):</label>
+      <label>Select Log to Inspect (supports mixed Petrol/CNG drives):</label>
       <div class="row" style="margin-top:4px;">
         <select id="selSingleLog" style="margin:0;flex:1;" onchange="computeSingleMap()"></select>
         <button class="btn sm" onclick="computeSingleMap()">Load</button>
+      </div>
+      <div class="row" style="margin-top:6px;">
+        <button id="sfAll" class="btn sm" style="flex:1;" onclick="setSingleFuelSub('ALL')">All Frames</button>
+        <button id="sfPet" class="btn sec sm" style="flex:1;" onclick="setSingleFuelSub('PETROL')">⛽ Petrol Only</button>
+        <button id="sfCng" class="btn sec sm" style="flex:1;" onclick="setSingleFuelSub('CNG')">🟢 CNG Only</button>
       </div>
     </div>
 
@@ -404,6 +418,7 @@ let curTab = 'live';
 let fuelFilter = 'ALL';
 let hmMode = 'SINGLE'; // 'SINGLE' | 'DIFF' | 'LIVE'
 let hmAxis = 'INJ';    // 'INJ' | 'MAP'
+let singleFuelSub = 'ALL'; // 'ALL' | 'PETROL' | 'CNG'
 let profiles = [];
 let lastAn = null;
 let lastLiveFrame = null;
@@ -472,12 +487,16 @@ function pickBt() {
 function quickFuel(f) {
   document.getElementById('selFuel').value = f;
   updateFuelPills(f);
-  saveCfg(false);
+  B.switchFuel(f);
 }
 function updateFuelPills(f) {
   const isCng = (f || '').toUpperCase() === 'CNG';
-  document.getElementById('qPet').className = 'pill' + (!isCng ? ' on' : '');
-  document.getElementById('qCng').className = 'pill' + (isCng ? ' grn' : '');
+  const qp = document.getElementById('qPet');
+  const qc = document.getElementById('qCng');
+  qp.className = 'fuel-btn' + (!isCng ? ' pet-on' : '');
+  qc.className = 'fuel-btn' + (isCng ? ' cng-on' : '');
+  qp.textContent = (!isCng ? '✓ ⛽ PETROL' : '⛽ PETROL');
+  qc.textContent = (isCng ? '✓ 🟢 CNG' : '🟢 CNG');
 }
 
 function saveCfg(showAlert) {
@@ -548,6 +567,14 @@ function pollState() {
     dot.className = 'dot' + (s.mode === 'LOGGING' ? ' log' : (s.connected ? ' ok' : (s.mode !== 'IDLE' ? ' warn' : '')));
     document.getElementById('hdrStatus').textContent = s.status || s.mode;
     document.getElementById('liveMeta').textContent = `${s.car || 'Car A'} • ${s.fuel || 'Petrol'} • ${s.samples || 0} samples`;
+    if (s.fuel) updateFuelPills(s.fuel);
+    const fsb = document.getElementById('fuelSwitchBanner');
+    if (s.fuelSwitchMsg) {
+      fsb.style.display = 'block';
+      fsb.textContent = '✓ ' + s.fuelSwitchMsg;
+    } else {
+      fsb.style.display = 'none';
+    }
     document.getElementById('liveHz').textContent = (s.hz || 0).toFixed(1) + ' Hz';
     if (s.logDir) document.getElementById('logDirTxt').textContent = 'Folder: ' + s.logDir;
 
@@ -775,6 +802,14 @@ function populateLogDropdowns() {
   } catch (e) {}
 }
 
+function setSingleFuelSub(sub) {
+  singleFuelSub = sub;
+  document.getElementById('sfAll').className = 'btn sm ' + (sub==='ALL'?'':'sec');
+  document.getElementById('sfPet').className = 'btn sm ' + (sub==='PETROL'?'':'sec');
+  document.getElementById('sfCng').className = 'btn sm ' + (sub==='CNG'?'':'sec');
+  computeSingleMap();
+}
+
 function computeSingleMap() {
   try {
     const name = document.getElementById('selSingleLog').value;
@@ -783,12 +818,12 @@ function computeSingleMap() {
       return;
     }
     const o = getMapOpts();
-    const an = JSON.parse(B.analyzeLogWithOpts(name, o.dead, o.full, o.ect));
+    const an = JSON.parse(B.analyzeLogFull(name, o.dead, o.full, o.ect, singleFuelSub));
     if (an.error) { alert(an.error); return; }
     const isOm = (hmAxis === 'INJ');
     const grid = isOm ? an.omegasHeatmap : an.heatmap;
     document.getElementById('hmInfoBar').innerHTML =
-      `<b>${escHtml(name)}</b> • <b>${an.mapFilteredSamples || 0}</b>/${an.count} frames kept (ECT ≥ ${o.ect}°C, Closed-Loop, no DFCO).`;
+      `<b>${escHtml(name)}</b> [${singleFuelSub}] • <b>${an.mapFilteredSamples || 0}</b>/${an.count} frames (Petrol:${an.petrolFrames||0}, CNG:${an.cngFrames||0}, ECT ≥ ${o.ect}°C).`;
     renderHeatmapTable(grid, false, isOm);
   } catch (e) {
     alert('Map error: ' + e);
@@ -801,8 +836,10 @@ function computeCngDiff() {
     const cName = document.getElementById('selCngLog').value;
     if (!pName || !cName) return;
     const o = getMapOpts();
-    const pAn = JSON.parse(B.analyzeLogWithOpts(pName, o.dead, o.full, o.ect));
-    const cAn = JSON.parse(B.analyzeLogWithOpts(cName, o.dead, o.full, o.ect));
+    // Automatically filter to Petrol frames for baseline & CNG frames for target when a log has mid-drive switches!
+    const sameFile = (pName === cName);
+    const pAn = JSON.parse(B.analyzeLogFull(pName, o.dead, o.full, o.ect, sameFile ? 'PETROL' : 'ALL'));
+    const cAn = JSON.parse(B.analyzeLogFull(cName, o.dead, o.full, o.ect, sameFile ? 'CNG' : 'ALL'));
     if (pAn.error || cAn.error) { alert(pAn.error || cAn.error); return; }
     const isOm = (hmAxis === 'INJ');
     const pGrid = isOm ? pAn.omegasHeatmap : pAn.heatmap;
@@ -822,7 +859,7 @@ function computeCngDiff() {
       diff.push(row);
     }
     document.getElementById('hmInfoBar').innerHTML =
-      `Showing <b>CNG − Petrol</b> (ECT ≥ ${o.ect}°C): apply <b>+%</b> (raise Omegas K) or <b>−%</b> (lower K).`;
+      `Showing <b>CNG − Petrol</b>${sameFile ? ' (from same mixed log!)' : ''} (ECT ≥ ${o.ect}°C): apply <b>+%</b> (raise Omegas K) or <b>−%</b> (lower K).`;
     renderHeatmapTable(diff, true, isOm);
   } catch (e) {
     alert('Diff error: ' + e);

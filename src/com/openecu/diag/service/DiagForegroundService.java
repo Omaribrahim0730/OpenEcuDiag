@@ -61,6 +61,7 @@ public class DiagForegroundService extends Service {
     private volatile String activeCar = "Car A";
     private volatile String activeFuel = "Petrol";
     private volatile String activeNote = "";
+    private volatile String lastFuelSwitchMsg = "";
 
     private volatile String statusText = "Stopped";
     private volatile String lastError = "";
@@ -176,6 +177,37 @@ public class DiagForegroundService extends Service {
         if (note != null) activeNote = note.trim();
     }
 
+    /**
+     * Mid-drive Petrol <-> CNG switcher. Immediately writes a crash-safe `# FUEL HH:mm:ss.SSS <fuel>`
+     * marker right into the open log file without stopping or interrupting logging.
+     */
+    public void switchFuel(String newFuel) {
+        if (newFuel == null || newFuel.trim().isEmpty()) return;
+        final String clean = newFuel.trim().equalsIgnoreCase("CNG") ? "CNG" : "Petrol";
+        final boolean changed = !clean.equalsIgnoreCase(activeFuel);
+        activeFuel = clean;
+        final long now = System.currentTimeMillis();
+        final String tStr = new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new java.util.Date(now));
+
+        if (mode == Mode.LOGGING) {
+            cmdQueue.offer(() -> {
+                try {
+                    if (logWriter != null) {
+                        logWriter.writeFuelMarker(now, clean);
+                        lastFuelSwitchMsg = "Logged # FUEL " + clean + " at " + tStr;
+                    } else {
+                        lastFuelSwitchMsg = "Active fuel set to " + clean + " (at " + tStr + ")";
+                    }
+                    if (changed) speak("Switched to " + clean);
+                } catch (Throwable t) {
+                    lastError = "Fuel marker write error: " + t.getMessage();
+                }
+            });
+        } else {
+            lastFuelSwitchMsg = "Selected fuel: " + clean;
+        }
+    }
+
     public void setTtsOptions(boolean hudSpeak, boolean knockAlert) {
         this.ttsHudEnabled = hudSpeak;
         this.ttsKnockAlert = knockAlert;
@@ -221,6 +253,7 @@ public class DiagForegroundService extends Service {
                 if (targetMode == Mode.LOGGING) {
                     closeLogWriter();
                     activeLogName = "";
+                    lastFuelSwitchMsg = "";
                     resetLiveHeatmap();
                     sessionSamples = 0;
                     sessionStartMs = System.currentTimeMillis();
@@ -474,6 +507,7 @@ public class DiagForegroundService extends Service {
                 } else {
                     TelemetryFrame fr = prof.pollTelemetry(elm, sessionStartMs);
                     if (fr != null) {
+                        fr.fuel = activeFuel;
                         fr.injMs = TelemetryFrame.estimateInjMs(
                                 fr.loadPct, fr.stftPct, fr.ltftPct, fr.dfco, deadtimeMs, fullLoadMs);
                         latestFrame = fr;
@@ -633,6 +667,7 @@ public class DiagForegroundService extends Service {
             j.put("profileId", activeProfileId);
             j.put("car", activeCar);
             j.put("fuel", activeFuel);
+            j.put("fuelSwitchMsg", lastFuelSwitchMsg);
             j.put("note", activeNote);
             j.put("status", statusText);
             j.put("error", lastError);
