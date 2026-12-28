@@ -1,6 +1,5 @@
 package com.openecu.diag.ui;
 
-import android.Manifest;
 import android.app.Activity;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
@@ -89,7 +88,6 @@ public class MainActivity extends Activity {
         if (webView != null) {
             webView.evaluateJavascript("(function(){return window.handleAndroidBack?window.handleAndroidBack():false;})()", val -> {
                 if (!"true".equals(val)) {
-                    // Keep app alive in background if actively logging
                     if (bound && service != null) {
                         moveTaskToBack(true);
                     } else {
@@ -129,6 +127,14 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void ensureServiceStartedForeground() {
+        try {
+            Intent svcIntent = new Intent(MainActivity.this, DiagForegroundService.class);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(svcIntent);
+            else startService(svcIntent);
+        } catch (Throwable ignored) {}
+    }
+
     private void syncPrefsToService() {
         if (!bound || service == null) return;
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -140,7 +146,11 @@ public class MainActivity extends Activity {
                 sp.getString("note", "")
         );
         service.setTtsOptions(sp.getBoolean("ttsHud", false), sp.getBoolean("ttsKnock", true));
-        service.setIdleInjMs(sp.getFloat("idleInjMs", 3.0f));
+        service.setMapCalibration(
+                sp.getFloat("deadtimeMs", 0.70f),
+                sp.getFloat("fullLoadMs", 11.5f),
+                sp.getInt("minEctC", 80)
+        );
     }
 
     private LogRepository repo() {
@@ -220,15 +230,28 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void setMapCalibration(double deadtimeMs, double fullLoadMs, int minEctC) {
+            try {
+                if (deadtimeMs < 0.10 || deadtimeMs > 2.50) deadtimeMs = 0.70;
+                if (fullLoadMs < 3.0 || fullLoadMs > 30.0) fullLoadMs = 11.5;
+                if (minEctC < 0 || minEctC > 115) minEctC = 80;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putFloat("deadtimeMs", (float) deadtimeMs)
+                        .putFloat("fullLoadMs", (float) fullLoadMs)
+                        .putInt("minEctC", minEctC)
+                        .apply();
+                if (bound && service != null) service.setMapCalibration(deadtimeMs, fullLoadMs, minEctC);
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
         public void setMode(String modeName) {
             try {
                 if (!bound || service == null) return;
                 syncPrefsToService();
                 DiagForegroundService.Mode m = DiagForegroundService.Mode.valueOf(modeName);
                 if (m != DiagForegroundService.Mode.IDLE) {
-                    Intent svcIntent = new Intent(MainActivity.this, DiagForegroundService.class);
-                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(svcIntent);
-                    else startService(svcIntent);
+                    ensureServiceStartedForeground();
                 }
                 service.startMode(m);
             } catch (Throwable ignored) {}
@@ -246,17 +269,35 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void readDtcs(String profileId) {
-            try { if (bound && service != null) { syncPrefsToService(); service.triggerDtcAction(profileId, false); } } catch (Throwable ignored) {}
+            try {
+                if (bound && service != null) {
+                    syncPrefsToService();
+                    ensureServiceStartedForeground();
+                    service.triggerDtcAction(profileId, false);
+                }
+            } catch (Throwable ignored) {}
         }
 
         @JavascriptInterface
         public void clearDtcs(String profileId) {
-            try { if (bound && service != null) { syncPrefsToService(); service.triggerDtcAction(profileId, true); } } catch (Throwable ignored) {}
+            try {
+                if (bound && service != null) {
+                    syncPrefsToService();
+                    ensureServiceStartedForeground();
+                    service.triggerDtcAction(profileId, true);
+                }
+            } catch (Throwable ignored) {}
         }
 
         @JavascriptInterface
         public void readEcuInfo(String profileId) {
-            try { if (bound && service != null) { syncPrefsToService(); service.triggerReadEcuInfo(profileId); } } catch (Throwable ignored) {}
+            try {
+                if (bound && service != null) {
+                    syncPrefsToService();
+                    ensureServiceStartedForeground();
+                    service.triggerReadEcuInfo(profileId);
+                }
+            } catch (Throwable ignored) {}
         }
 
         @JavascriptInterface
@@ -265,20 +306,23 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void setIdleInjMs(double ms) {
-            try {
-                if (ms < 1.5 || ms > 6.0) return;
-                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putFloat("idleInjMs", (float) ms).apply();
-                if (bound && service != null) service.setIdleInjMs(ms);
-            } catch (Throwable ignored) {}
+        public String analyzeLog(String filename) {
+            SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+            return analyzeLogWithOpts(
+                    filename,
+                    sp.getFloat("deadtimeMs", 0.70f),
+                    sp.getFloat("fullLoadMs", 11.5f),
+                    sp.getInt("minEctC", 80)
+            );
         }
 
         @JavascriptInterface
-        public String analyzeLog(String filename) {
+        public String analyzeLogWithOpts(String filename, double deadtimeMs, double fullLoadMs, int minEctC) {
             try {
-                double idleMs = getSharedPreferences(PREFS, MODE_PRIVATE).getFloat("idleInjMs", 3.0f);
-                return repo().analyzeLog(filename, 500, idleMs).toString();
-            } catch (Throwable t) { return "{\"error\":\"" + esc(t.getMessage()) + "\"}"; }
+                return repo().analyzeLog(filename, 500, deadtimeMs, fullLoadMs, minEctC).toString();
+            } catch (Throwable t) {
+                return "{\"error\":\"" + esc(t.getMessage()) + "\"}";
+            }
         }
 
         @JavascriptInterface

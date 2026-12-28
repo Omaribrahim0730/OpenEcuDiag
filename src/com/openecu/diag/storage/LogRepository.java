@@ -9,6 +9,7 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
@@ -25,14 +26,35 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Manages structured diagnostic logs in /storage/emulated/0/Documents/CheryA21_Logs/
- * (with automatic fallback to app-specific external Documents if scoped storage blocks direct access).
- * Compatible with both OpenECU Diag logs and existing DriveLogger raw 21 01 CSVs.
+ * Crash-safe diagnostic log storage and analyzer in /storage/emulated/0/Documents/CheryA21_Logs/.
+ *
+ * Log Format v2 (crash-proof):
+ *   # META {"date":"YYYY-MM-DD","startTime":"HH:mm:ss.SSS","car":...,"fuel":...,"profile":...}
+ *   # DATE YYYY-MM-DD
+ *   time,elapsed_s,raw_2101_hex
+ *   20:41:02.318,0.000,00000000...
+ *
+ * Every line is written atomically as a single byte[] write + flush() + fd.sync() so an abrupt
+ * app crash or Android kill never fades, truncates, or leaves corrupted half-lines on disk.
+ * Fully backward-compatible with v1 logs (ts_ms,elapsed_s,raw_2101_hex).
  */
 public class LogRepository {
     private static final String FOLDER_NAME = "CheryA21_Logs";
     private final Context ctx;
     private volatile File cachedLogDir = null;
+
+    // Flipped Landi Renzo Omegas layout:
+    //   X-axis (Columns, 12) = RPM centers
+    //   Y-axis (Rows, 10)    = Petrol Inj Time (ms) centers OR MAP (kPa) centers
+    public static final double[] RPM_CENTERS = {
+        750, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000
+    };
+    public static final double[] INJ_CENTERS = {
+        2.0, 2.5, 3.0, 3.5, 4.5, 6.0, 8.0, 10.0, 12.0, 14.0
+    };
+    public static final double[] MAP_CENTERS = {
+        25, 30, 35, 40, 50, 60, 70, 80, 90, 100
+    };
 
     public LogRepository(Context ctx) {
         this.ctx = ctx.getApplicationContext();
@@ -71,39 +93,91 @@ public class LogRepository {
         }
     }
 
-    public File createNewLogFile(String car, String fuel, String profileId, String note) {
+    /**
+     * Crash-safe atomic line writer with fsync on every line (at ~3 Hz, <2 ms on flash).
+     */
+    public static class CrashSafeLogWriter {
+        private final File file;
+        private FileOutputStream fos;
+        private final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US);
+        private boolean closed = false;
+
+        public CrashSafeLogWriter(File file) throws IOException {
+            this.file = file;
+            this.fos = new FileOutputStream(file, true);
+        }
+
+        public File getFile() { return file; }
+
+        public synchronized void writeRawLine(String line) throws IOException {
+            if (closed || fos == null) return;
+            byte[] data = (line + "\n").getBytes(StandardCharsets.UTF_8);
+            fos.write(data);
+            fos.flush();
+            try { fos.getFD().sync(); } catch (Throwable ignored) {}
+        }
+
+        public synchronized void writeFrame(TelemetryFrame f) throws IOException {
+            if (closed || fos == null || f == null) return;
+            String hhmmss = timeFmt.format(new Date(f.tsMs));
+            String line;
+            if (f.rawHex != null && f.rawHex.length() >= 212) {
+                line = String.format(Locale.US, "%s,%.3f,%s", hhmmss, f.elapsedSec, f.rawHex);
+            } else {
+                line = String.format(Locale.US,
+                        "%s,%.3f,%.1f,%d,%.1f,%d,%d,%d,%.2f,%.2f,%d,%.2f,%.1f,%.1f,%d,%d,%.2f,%.2f,%.2f,%.2f,%d,%d",
+                        hhmmss, f.elapsedSec, f.rpm, f.mapKpa, f.mafKgh, f.loadPct, f.ectC, f.iatC,
+                        f.stftPct, f.ltftPct, f.rka, f.o2V, f.ignDeg, f.tpsPct, f.vssKmh, f.evapFlow,
+                        f.krDeg[0], f.krDeg[1], f.krDeg[2], f.krDeg[3], f.closedLoop ? 1 : 0, f.fanOn ? 1 : 0);
+            }
+            writeRawLine(line);
+        }
+
+        public synchronized void close() {
+            if (closed) return;
+            closed = true;
+            if (fos != null) {
+                try { fos.flush(); } catch (Throwable ignored) {}
+                try { fos.getFD().sync(); } catch (Throwable ignored) {}
+                try { fos.close(); } catch (Throwable ignored) {}
+                fos = null;
+            }
+        }
+    }
+
+    public CrashSafeLogWriter openNewCrashSafeLog(String car, String fuel, String profileId, String note) throws IOException {
         File dir = getLogDir();
-        String stamp = new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(new Date());
+        Date now = new Date();
+        String stamp = new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(now);
+        String dateStr = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(now);
+        String timeStr = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(now);
         String safeCar = sanitize(car == null || car.isEmpty() ? "CarA" : car);
         String safeFuel = sanitize(fuel == null || fuel.isEmpty() ? "Petrol" : fuel);
         File f = new File(dir, stamp + "_" + safeCar + "_" + safeFuel + ".csv");
-        try (PrintWriter pw = new PrintWriter(new OutputStreamWriter(new FileOutputStream(f, false), StandardCharsets.UTF_8))) {
+
+        CrashSafeLogWriter w = new CrashSafeLogWriter(f);
+        try {
             JSONObject meta = new JSONObject();
             meta.put("car", car != null ? car : "Car A");
             meta.put("fuel", fuel != null ? fuel : "Petrol");
             meta.put("profile", profileId != null ? profileId : BoschMe797CheryA21Profile.ID);
             meta.put("note", note != null ? note : "");
-            meta.put("createdMs", System.currentTimeMillis());
-            pw.println("# META " + meta.toString());
+            meta.put("date", dateStr);
+            meta.put("startTime", timeStr);
+            meta.put("createdMs", now.getTime());
+            meta.put("format", "v2");
+            w.writeRawLine("# META " + meta.toString());
+            w.writeRawLine("# DATE " + dateStr);
             if (BoschMe797CheryA21Profile.ID.equals(profileId)) {
-                pw.println("ts_ms,elapsed_s,raw_2101_hex");
+                w.writeRawLine("time,elapsed_s,raw_2101_hex");
             } else {
-                pw.println("ts_ms,elapsed_s,rpm,map,maf,load,ect,iat,stft,ltft,rka,o2,ign,tps,vss,evap,kr1,kr2,kr3,kr4,cl,fan");
+                w.writeRawLine("time,elapsed_s,rpm,map,maf,load,ect,iat,stft,ltft,rka,o2,ign,tps,vss,evap,kr1,kr2,kr3,kr4,cl,fan");
             }
-        } catch (Throwable ignored) {}
-        return f;
-    }
-
-    public static void appendFrame(PrintWriter pw, TelemetryFrame f) {
-        if (pw == null || f == null) return;
-        if (f.rawHex != null && f.rawHex.length() >= 212) {
-            pw.printf(Locale.US, "%d,%.3f,%s%n", f.tsMs, f.elapsedSec, f.rawHex);
-        } else {
-            pw.printf(Locale.US, "%d,%.3f,%.1f,%d,%.1f,%d,%d,%d,%.2f,%.2f,%d,%.2f,%.1f,%.1f,%d,%d,%.2f,%.2f,%.2f,%.2f,%d,%d%n",
-                    f.tsMs, f.elapsedSec, f.rpm, f.mapKpa, f.mafKgh, f.loadPct, f.ectC, f.iatC,
-                    f.stftPct, f.ltftPct, f.rka, f.o2V, f.ignDeg, f.tpsPct, f.vssKmh, f.evapFlow,
-                    f.krDeg[0], f.krDeg[1], f.krDeg[2], f.krDeg[3], f.closedLoop ? 1 : 0, f.fanOn ? 1 : 0);
+        } catch (Throwable t) {
+            w.close();
+            throw new IOException("Header write failed: " + t.getMessage(), t);
         }
+        return w;
     }
 
     public JSONArray listLogs(String query, String fuelFilter) {
@@ -169,14 +243,14 @@ public class LogRepository {
                     if (f.renameTo(cand)) target = cand;
                 }
             }
-            // Rewrite only the # META header line cleanly using a temp file
             JSONObject meta = readMeta(target);
             if (car != null && !car.isEmpty()) meta.put("car", car);
             if (fuel != null && !fuel.isEmpty()) meta.put("fuel", fuel);
             if (note != null) meta.put("note", note);
             File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
             try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(target), StandardCharsets.UTF_8));
-                 PrintWriter pw = new PrintWriter(new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8))) {
+                 FileOutputStream fos = new FileOutputStream(tmp);
+                 PrintWriter pw = new PrintWriter(new OutputStreamWriter(fos, StandardCharsets.UTF_8))) {
                 pw.println("# META " + meta.toString());
                 String line;
                 boolean first = true;
@@ -188,6 +262,8 @@ public class LogRepository {
                     first = false;
                     pw.println(line);
                 }
+                pw.flush();
+                try { fos.getFD().sync(); } catch (Throwable ignored) {}
             }
             if (tmp.exists() && tmp.length() > 0) {
                 File bak = new File(target.getParentFile(), target.getName() + ".bak");
@@ -208,36 +284,40 @@ public class LogRepository {
         }
     }
 
-    // Landi Renzo Omegas breakpoints: 12 RPM rows x 10 Inj-ms columns
-    public static final double[] OMEGAS_RPM_CENTERS = {750, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000};
-    public static final double[] OMEGAS_INJ_EDGES   = {1.5, 2.25, 2.75, 3.25, 4.0, 5.25, 7.0, 9.0, 11.0, 13.0, 25.0};
-
     public static int findNearestRpmBin(double rpm) {
         if (rpm < 550) return -1;
+        return findNearestCenter(rpm, RPM_CENTERS);
+    }
+
+    public static int findNearestInjBin(double injMs) {
+        if (injMs < 1.2) return -1;
+        return findNearestCenter(injMs, INJ_CENTERS);
+    }
+
+    public static int findNearestMapBin(double mapKpa) {
+        if (mapKpa < 18) return -1;
+        return findNearestCenter(mapKpa, MAP_CENTERS);
+    }
+
+    private static int findNearestCenter(double val, double[] centers) {
         int best = 0;
-        double bestDist = Math.abs(rpm - OMEGAS_RPM_CENTERS[0]);
-        for (int i = 1; i < OMEGAS_RPM_CENTERS.length; i++) {
-            double d = Math.abs(rpm - OMEGAS_RPM_CENTERS[i]);
+        double bestDist = Math.abs(val - centers[0]);
+        for (int i = 1; i < centers.length; i++) {
+            double d = Math.abs(val - centers[i]);
             if (d < bestDist) { bestDist = d; best = i; }
         }
         return best;
     }
 
-    public static int findInjBin(double injMs) {
-        for (int i = 0; i < OMEGAS_INJ_EDGES.length - 1; i++) {
-            if (injMs >= OMEGAS_INJ_EDGES[i] && injMs < OMEGAS_INJ_EDGES[i + 1]) return i;
-        }
-        return (injMs >= OMEGAS_INJ_EDGES[OMEGAS_INJ_EDGES.length - 1]) ? (OMEGAS_INJ_EDGES.length - 2) : -1;
+    public JSONObject analyzeLog(String filename, int maxChartPts) {
+        return analyzeLog(filename, maxChartPts, 0.70, 11.5, 80);
     }
 
     /**
-     * Full native analysis + downsampled chart data + Landi Renzo Omegas (RPM x Inj ms) & (RPM x MAP) heatmaps.
+     * Full native analysis + downsampled chart data + Flipped Landi Renzo Omegas (10 Inj x 12 RPM)
+     * and Single-Center MAP (10 MAP x 12 RPM) heatmaps with configurable Min ECT filter.
      */
-    public JSONObject analyzeLog(String filename, int maxChartPts) {
-        return analyzeLog(filename, maxChartPts, 3.0);
-    }
-
-    public JSONObject analyzeLog(String filename, int maxChartPts, double idleInjMs) {
+    public JSONObject analyzeLog(String filename, int maxChartPts, double deadtimeMs, double fullLoadMs, int minEctC) {
         JSONObject res = new JSONObject();
         File f = safeResolve(filename);
         if (f == null || !f.exists()) {
@@ -250,6 +330,7 @@ public class LogRepository {
             res.put("name", f.getName());
             res.put("meta", meta);
             res.put("count", frames.size());
+            res.put("minEctC", minEctC);
             if (frames.isEmpty()) {
                 res.put("error", "Log contains 0 valid telemetry frames");
                 return res;
@@ -274,29 +355,24 @@ public class LogRepository {
 
             int[] krCount = new int[4];
             double[] krMax = new double[4];
-            // Knock by RPM zone: <1500, 1500-2000, 2000-2500, 2500-3500, >=3500
             int[] zoneN = new int[5];
             double[] zoneKr3Max = new double[5];
             double[] zoneKr4Max = new double[5];
 
-            // RPM x MAP heatmap (8 RPM x 7 MAP)
-            // RPM edges: 700, 1200, 1700, 2200, 2700, 3200, 3800, 4500, 6000
-            // MAP edges: 20, 35, 45, 55, 65, 75, 85, 105
-            int[] rpmEdges = {650, 1100, 1600, 2100, 2600, 3200, 3800, 4500, 6500};
-            int[] mapEdges = {20, 35, 45, 55, 65, 75, 85, 106};
-            int[][] hmN = new int[8][7];
-            double[][] hmSum = new double[8][7];
-
-            // Landi Renzo Omegas heatmap: 12 RPM x 10 Inj-ms
-            int[][] omN = new int[12][10];
-            double[][] omSum = new double[12][10];
+            // Flipped Heatmaps:
+            //   mapGrid: [10 MAP rows][12 RPM cols]
+            //   injGrid: [10 Inj-ms rows][12 RPM cols] (Landi Renzo Omegas layout!)
+            int[][] mapN = new int[MAP_CENTERS.length][RPM_CENTERS.length];
+            double[][] mapSum = new double[MAP_CENTERS.length][RPM_CENTERS.length];
+            int[][] injN = new int[INJ_CENTERS.length][RPM_CENTERS.length];
+            double[][] injSum = new double[INJ_CENTERS.length][RPM_CENTERS.length];
+            int mapFilteredSamples = 0;
 
             int fanCycles = 0;
             boolean prevFan = false;
             List<Integer> fanOnEct = new ArrayList<>();
             List<Integer> fanOffEct = new ArrayList<>();
 
-            // High-load pulls (MAP >= 75)
             JSONArray pulls = new JSONArray();
             boolean inPull = false;
             int pullStart = 0;
@@ -329,7 +405,7 @@ public class LogRepository {
                 prevFan = fr.fanOn;
 
                 // Warm idle stats
-                if (fr.rpm >= 620 && fr.rpm <= 920 && fr.vssKmh == 0 && fr.ectC >= 75 && fr.closedLoop) {
+                if (fr.rpm >= 620 && fr.rpm <= 920 && fr.vssKmh == 0 && fr.ectC >= Math.min(75, minEctC) && fr.closedLoop) {
                     idleMap.add(fr.mapKpa);
                     idleMaf.add(fr.mafKgh);
                     if (fr.evapFlow == 0) idleStftEv0.add(fr.stftPct);
@@ -353,20 +429,20 @@ public class LogRepository {
                     }
                 }
 
-                // Heatmaps (warm closed-loop, not DFCO)
-                if (fr.ectC >= 70 && fr.closedLoop && !fr.dfco && fr.rpm >= 600) {
-                    int ri = findBin(fr.rpm, rpmEdges);
-                    int mi = findBin(fr.mapKpa, mapEdges);
-                    if (ri >= 0 && mi >= 0) {
-                        hmN[ri][mi]++;
-                        hmSum[ri][mi] += (fr.stftPct + fr.ltftPct);
+                // Heatmaps (respects configurable Min ECT filter, closed-loop, non-DFCO)
+                if (fr.ectC >= minEctC && fr.closedLoop && !fr.dfco && fr.rpm >= 550) {
+                    mapFilteredSamples++;
+                    int rpmCol = findNearestRpmBin(fr.rpm);
+                    int mapRow = findNearestMapBin(fr.mapKpa);
+                    if (rpmCol >= 0 && mapRow >= 0) {
+                        mapN[mapRow][rpmCol]++;
+                        mapSum[mapRow][rpmCol] += (fr.stftPct + fr.ltftPct);
                     }
-                    double inj = TelemetryFrame.estimateInjMs(fr.loadPct, fr.stftPct, fr.ltftPct, fr.dfco, idleInjMs);
-                    int ori = findNearestRpmBin(fr.rpm);
-                    int oii = findInjBin(inj);
-                    if (ori >= 0 && oii >= 0) {
-                        omN[ori][oii]++;
-                        omSum[ori][oii] += (fr.stftPct + fr.ltftPct);
+                    double inj = TelemetryFrame.estimateInjMs(fr.loadPct, fr.stftPct, fr.ltftPct, fr.dfco, deadtimeMs, fullLoadMs);
+                    int injRow = findNearestInjBin(inj);
+                    if (rpmCol >= 0 && injRow >= 0) {
+                        injN[injRow][rpmCol]++;
+                        injSum[injRow][rpmCol] += (fr.stftPct + fr.ltftPct);
                     }
                 }
 
@@ -401,7 +477,6 @@ public class LogRepository {
                     inPull = false;
                 }
             }
-            // Flush any pull still active at EOF
             if (inPull && frames.size() - pullStart >= 3 && pulls.length() < 30) {
                 JSONObject pj = new JSONObject();
                 pj.put("tSec", Math.round((frames.get(pullStart).tsMs - t0) / 100.0) / 10.0);
@@ -438,6 +513,7 @@ public class LogRepository {
             sum.put("ltft", round1(lastLtft));
             sum.put("rkaMin", minRka < 9999 ? minRka : 0);
             sum.put("rkaMax", maxRka > -9999 ? maxRka : 0);
+            sum.put("mapFilteredSamples", mapFilteredSamples);
 
             JSONArray kc = new JSONArray(), km = new JSONArray();
             for (int k = 0; k < 4; k++) { kc.put(krCount[k]); km.put(krMax[k]); }
@@ -457,36 +533,11 @@ public class LogRepository {
             sum.put("knockZones", kz);
             res.put("summary", sum);
             res.put("pulls", pulls);
+            res.put("mapFilteredSamples", mapFilteredSamples);
 
-            // Heatmap JSON
-            JSONArray hmRows = new JSONArray();
-            for (int r = 0; r < 8; r++) {
-                JSONArray row = new JSONArray();
-                for (int c = 0; c < 7; c++) {
-                    JSONObject cell = new JSONObject();
-                    cell.put("n", hmN[r][c]);
-                    cell.put("avg", hmN[r][c] > 0 ? round1(hmSum[r][c] / hmN[r][c]) : JSONObject.NULL);
-                    row.put(cell);
-                }
-                hmRows.put(row);
-            }
-            res.put("heatmap", hmRows);
+            res.put("heatmap", gridToJson(mapN, mapSum));
+            res.put("omegasHeatmap", gridToJson(injN, injSum));
 
-            // Landi Renzo Omegas (12 RPM x 10 Inj-ms) Heatmap JSON
-            JSONArray omRows = new JSONArray();
-            for (int r = 0; r < 12; r++) {
-                JSONArray row = new JSONArray();
-                for (int c = 0; c < 10; c++) {
-                    JSONObject cell = new JSONObject();
-                    cell.put("n", omN[r][c]);
-                    cell.put("avg", omN[r][c] > 0 ? round1(omSum[r][c] / omN[r][c]) : JSONObject.NULL);
-                    row.put(cell);
-                }
-                omRows.put(row);
-            }
-            res.put("omegasHeatmap", omRows);
-
-            // Downsampled chart points
             int step = Math.max(1, frames.size() / Math.max(100, maxChartPts));
             JSONArray pts = new JSONArray();
             for (int i = 0; i < frames.size(); i += step) {
@@ -514,27 +565,71 @@ public class LogRepository {
         return res;
     }
 
+    public static JSONArray gridToJson(int[][] nGrid, double[][] sumGrid) {
+        JSONArray rows = new JSONArray();
+        try {
+            for (int r = 0; r < nGrid.length; r++) {
+                JSONArray row = new JSONArray();
+                for (int c = 0; c < nGrid[r].length; c++) {
+                    JSONObject cell = new JSONObject();
+                    cell.put("n", nGrid[r][c]);
+                    cell.put("avg", nGrid[r][c] > 0 ? round1(sumGrid[r][c] / nGrid[r][c]) : JSONObject.NULL);
+                    row.put(cell);
+                }
+                rows.put(row);
+            }
+        } catch (Throwable ignored) {}
+        return rows;
+    }
+
     public List<TelemetryFrame> parseAllFrames(File f) {
         List<TelemetryFrame> out = new ArrayList<>();
+        String baseDate = null;
+        long lastTsMs = -1;
+        long dayOffsetMs = 0;
+        SimpleDateFormat fullFmt = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US);
+
         try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
             String line;
             while ((line = br.readLine()) != null) {
                 line = line.trim();
-                if (line.isEmpty() || line.startsWith("#") || line.startsWith("ts_ms")) continue;
-                String[] p = line.split(",");
-                if (p.length == 3 && p[2].length() >= 212) {
+                if (line.isEmpty()) continue;
+                if (line.startsWith("# DATE ")) {
+                    baseDate = line.substring(7).trim();
+                    continue;
+                }
+                if (line.startsWith("# META ")) {
                     try {
-                        long ts = Long.parseLong(p[0]);
-                        double el = Double.parseDouble(p[1]);
-                        TelemetryFrame fr = BoschMe797CheryA21Profile.decode2101(p[2], ts, el);
-                        if (fr != null) out.add(fr);
+                        JSONObject m = new JSONObject(line.substring(7).trim());
+                        if (m.has("date")) baseDate = m.optString("date", baseDate);
                     } catch (Throwable ignored) {}
+                    continue;
+                }
+                if (line.startsWith("#") || line.startsWith("ts_ms") || line.startsWith("time,")) continue;
+
+                String[] p = line.split(",");
+                if (p.length < 3) continue;
+
+                long ts = parseTimestamp(p[0], baseDate, fullFmt, f.lastModified());
+                if (ts < 0) continue;
+                if (lastTsMs > 0 && ts + dayOffsetMs < lastTsMs - 3600000L) {
+                    dayOffsetMs += 86400000L; // crossed midnight cleanly
+                }
+                ts += dayOffsetMs;
+                lastTsMs = ts;
+
+                double el;
+                try { el = Double.parseDouble(p[1]); } catch (Throwable e) { continue; }
+
+                if (p.length == 3 && p[2].length() >= 212) {
+                    TelemetryFrame fr = BoschMe797CheryA21Profile.decode2101(p[2], ts, el);
+                    if (fr != null) out.add(fr);
                 } else if (p.length >= 20) {
                     try {
                         TelemetryFrame fr = new TelemetryFrame();
                         fr.profileId = GenericObd2Profile.ID;
-                        fr.tsMs = Long.parseLong(p[0]);
-                        fr.elapsedSec = Double.parseDouble(p[1]);
+                        fr.tsMs = ts;
+                        fr.elapsedSec = el;
                         fr.rpm = Double.parseDouble(p[2]);
                         fr.mapKpa = Integer.parseInt(p[3]);
                         fr.mafKgh = Double.parseDouble(p[4]);
@@ -561,6 +656,28 @@ public class LogRepository {
             }
         } catch (Throwable ignored) {}
         return out;
+    }
+
+    private static long parseTimestamp(String token, String baseDate, SimpleDateFormat fullFmt, long fallbackMs) {
+        if (token == null || token.isEmpty()) return -1;
+        if (token.indexOf(':') > 0) {
+            // HH:mm:ss.SSS (or HH:mm:ss)
+            try {
+                String d = (baseDate != null && baseDate.length() >= 10)
+                        ? baseDate.substring(0, 10)
+                        : new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(fallbackMs));
+                String t = token.contains(".") ? token : (token + ".000");
+                Date parsed = fullFmt.parse(d + " " + t);
+                return parsed != null ? parsed.getTime() : -1;
+            } catch (Throwable ignored) {
+                return -1;
+            }
+        }
+        try {
+            return Long.parseLong(token);
+        } catch (Throwable ignored) {
+            return -1;
+        }
     }
 
     private JSONObject readMeta(File f) {
@@ -590,7 +707,6 @@ public class LogRepository {
     private static String guessFuelFromName(String name) {
         String lo = name.toLowerCase(Locale.US);
         if (lo.contains("cng")) return "CNG";
-        if (lo.contains("petrol")) return "Petrol";
         return "Petrol";
     }
 
@@ -598,13 +714,6 @@ public class LogRepository {
         String lo = name.toLowerCase(Locale.US);
         if (lo.contains("carb")) return "Car B";
         return "Car A";
-    }
-
-    private static int findBin(double v, int[] edges) {
-        for (int i = 0; i < edges.length - 1; i++) {
-            if (v >= edges[i] && v < edges[i + 1]) return i;
-        }
-        return -1;
     }
 
     private static double medianDouble(List<Double> list) {

@@ -9,7 +9,6 @@ import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothManager;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
@@ -25,13 +24,6 @@ import com.openecu.diag.profiles.VehicleProfile;
 import com.openecu.diag.storage.LogRepository;
 import com.openecu.diag.transport.ElmTransport;
 import com.openecu.diag.ui.MainActivity;
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.OutputStreamWriter;
-import java.io.PrintWriter;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -41,8 +33,8 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Foreground Service managing ELM327 connection, continuous logging with WakeLock & stall alerts,
- * live HUD telemetry, calibrated 21 02 cylinder balance, DTC/ABS commands, and TTS voice coach.
+ * Foreground Service managing ELM327 connection, crash-safe continuous logging (atomic + fsync),
+ * inline DTC/ABS commands that auto-resume logging seamlessly, calibrated 21 02 balance, and TTS alerts.
  */
 public class DiagForegroundService extends Service {
     public static final String CHANNEL_ID = "openecu_diag_channel";
@@ -70,7 +62,7 @@ public class DiagForegroundService extends Service {
     private volatile String activeFuel = "Petrol";
     private volatile String activeNote = "";
 
-    private volatile String statusText = "Disconnected";
+    private volatile String statusText = "Stopped";
     private volatile String lastError = "";
     private volatile double currentHz = 0.0;
     private volatile int sessionSamples = 0;
@@ -80,7 +72,9 @@ public class DiagForegroundService extends Service {
 
     private volatile boolean ttsHudEnabled = false;
     private volatile boolean ttsKnockAlert = true;
-    private volatile double idleInjMs = 3.0;
+    private volatile double deadtimeMs = 0.70;
+    private volatile double fullLoadMs = 11.5;
+    private volatile int minEctC = 80;
     private volatile long lastTtsHudMs = 0;
     private volatile long lastTtsKnockMs = 0;
 
@@ -95,22 +89,24 @@ public class DiagForegroundService extends Service {
     private int[] balSpikes200 = new int[4];
     private int[] balSpikes400 = new int[4];
 
-    // Live RPMxMAP & Landi Renzo Omegas (RPMxInjMs) coverage for active session
+    // Flipped live heatmaps: [10 MAP/Inj rows][12 RPM cols] matching Landi Renzo Omegas
     private final Object hmLock = new Object();
-    private final int[][] liveHmN = new int[8][7];
-    private final double[][] liveHmSum = new double[8][7];
-    private final int[][] liveOmN = new int[12][10];
-    private final double[][] liveOmSum = new double[12][10];
+    private final int[][] liveMapN = new int[LogRepository.MAP_CENTERS.length][LogRepository.RPM_CENTERS.length];
+    private final double[][] liveMapSum = new double[LogRepository.MAP_CENTERS.length][LogRepository.RPM_CENTERS.length];
+    private final int[][] liveInjN = new int[LogRepository.INJ_CENTERS.length][LogRepository.RPM_CENTERS.length];
+    private final double[][] liveInjSum = new double[LogRepository.INJ_CENTERS.length][LogRepository.RPM_CENTERS.length];
+    private int liveHmFilteredSamples = 0;
 
     // One-shot command results
     private volatile JSONObject lastDtcResult = new JSONObject();
     private volatile JSONObject lastEcuInfo = new JSONObject();
     private volatile boolean commandBusy = false;
+    private volatile String commandStatus = "";
 
     private final BlockingQueue<Runnable> cmdQueue = new LinkedBlockingQueue<>();
     private volatile boolean running = true;
     private Thread workerThread;
-    private PrintWriter logWriter;
+    private LogRepository.CrashSafeLogWriter logWriter;
     private long sessionStartMs = 0;
     private String currentConnectedProfileId = "";
 
@@ -158,8 +154,9 @@ public class DiagForegroundService extends Service {
         if (workerThread != null) workerThread.interrupt();
         closeLogWriter();
         try {
-            VehicleProfile p = ProfileRegistry.get(currentConnectedProfileId);
-            if (p != null) p.closeSession(elm);
+            if (!currentConnectedProfileId.isEmpty()) {
+                ProfileRegistry.get(currentConnectedProfileId).closeSession(elm);
+            }
         } catch (Throwable ignored) {}
         elm.close();
         releaseWakeLock();
@@ -184,11 +181,15 @@ public class DiagForegroundService extends Service {
         this.ttsKnockAlert = knockAlert;
     }
 
-    public void setIdleInjMs(double ms) {
-        if (ms >= 1.5 && ms <= 6.0) this.idleInjMs = ms;
+    public void setMapCalibration(double deadMs, double fullMs, int minEct) {
+        if (deadMs >= 0.10 && deadMs <= 2.50) this.deadtimeMs = deadMs;
+        if (fullMs >= 3.0 && fullMs <= 30.0) this.fullLoadMs = fullMs;
+        if (minEct >= 0 && minEct <= 115) this.minEctC = minEct;
     }
 
-    public double getIdleInjMs() { return idleInjMs; }
+    public double getDeadtimeMs() { return deadtimeMs; }
+    public double getFullLoadMs() { return fullLoadMs; }
+    public int getMinEctC() { return minEctC; }
 
     public void startMode(Mode targetMode) {
         if (targetMode != Mode.IDLE) {
@@ -208,7 +209,7 @@ public class DiagForegroundService extends Service {
                         currentConnectedProfileId = "";
                     }
                     elm.close();
-                    statusText = "Disconnected";
+                    statusText = "Stopped";
                     currentHz = 0;
                     releaseWakeLock();
                     stopForeground(true);
@@ -229,7 +230,7 @@ public class DiagForegroundService extends Service {
                 }
                 mode = targetMode;
                 lastError = "";
-                statusText = "Starting " + targetMode.name() + "...";
+                statusText = (targetMode == Mode.LOGGING) ? "Starting log..." : "Starting " + targetMode.name() + "...";
             } catch (Throwable t) {
                 lastError = t.getMessage();
                 statusText = "Error: " + t.getMessage();
@@ -251,32 +252,51 @@ public class DiagForegroundService extends Service {
 
     public void resetLiveHeatmap() {
         synchronized (hmLock) {
-            for (int r = 0; r < 8; r++) {
-                for (int c = 0; c < 7; c++) {
-                    liveHmN[r][c] = 0;
-                    liveHmSum[r][c] = 0;
+            liveHmFilteredSamples = 0;
+            for (int r = 0; r < liveMapN.length; r++) {
+                for (int c = 0; c < liveMapN[r].length; c++) {
+                    liveMapN[r][c] = 0;
+                    liveMapSum[r][c] = 0;
                 }
             }
-            for (int r = 0; r < 12; r++) {
-                for (int c = 0; c < 10; c++) {
-                    liveOmN[r][c] = 0;
-                    liveOmSum[r][c] = 0;
+            for (int r = 0; r < liveInjN.length; r++) {
+                for (int c = 0; c < liveInjN[r].length; c++) {
+                    liveInjN[r][c] = 0;
+                    liveInjSum[r][c] = 0;
                 }
             }
         }
     }
 
+    /**
+     * Runs Engine or ABS DTC Read/Clear cleanly.
+     * - If logging Engine & action is Engine DTC: executes inline on the SAME KWP session; logging never stops.
+     * - If logging Engine & action is ABS DTC: cleanly pauses Engine session (log file stays open!), switches to CAN ABS,
+     *   reads/clears ABS DTCs, closes ABS, and the worker loop automatically reconnects Engine and continues the SAME log file!
+     */
     public void triggerDtcAction(final String profileId, final boolean clear) {
-        ensureForeground((clear ? "Clearing" : "Reading") + " DTCs...");
+        final boolean wasLogging = (mode == Mode.LOGGING);
+        final boolean isAbs = TrwAbsCheryA21Profile.ID.equals(profileId);
+        ensureForeground((clear ? "Clearing" : "Reading") + (isAbs ? " ABS" : " Engine") + " DTCs...");
         commandBusy = true;
+        commandStatus = (wasLogging && isAbs)
+                ? "Pausing log for ABS DTCs (will auto-resume)..."
+                : ((clear ? "Clearing" : "Reading") + (isAbs ? " ABS" : " Engine") + " DTCs...");
+
         cmdQueue.offer(() -> {
             JSONObject out = new JSONObject();
+            boolean switchedProtocol = false;
             try {
                 out.put("profile", profileId);
                 out.put("action", clear ? "CLEAR" : "READ");
                 out.put("ts", System.currentTimeMillis());
+                out.put("resumedLog", mode == Mode.LOGGING);
 
                 VehicleProfile target = ProfileRegistry.get(profileId);
+                switchedProtocol = !target.getId().equals(currentConnectedProfileId);
+                if (switchedProtocol && mode == Mode.LOGGING) {
+                    statusText = "Paused log for " + target.getDisplayName() + "...";
+                }
                 ensureConnectedForProfile(target);
 
                 if (clear) {
@@ -284,26 +304,19 @@ public class DiagForegroundService extends Service {
                     Thread.sleep(400);
                     List<DtcEntry> after = target.readDtcs(elm);
                     out.put("ok", ok);
-                    out.put("message", ok ? "DTCs cleared (" + after.size() + " remaining)" : "Clear did not confirm");
+                    String baseMsg = ok ? "DTCs cleared (" + after.size() + " remaining)" : "Clear did not confirm";
+                    out.put("message", (mode == Mode.LOGGING) ? (baseMsg + " — log continuing") : baseMsg);
                     JSONArray arr = new JSONArray();
                     for (DtcEntry d : after) arr.put(d.toJson());
                     out.put("dtcs", arr);
                 } else {
                     List<DtcEntry> dtcs = target.readDtcs(elm);
                     out.put("ok", true);
-                    out.put("message", dtcs.isEmpty() ? "Zero DTCs stored" : dtcs.size() + " DTC(s) found");
+                    String baseMsg = dtcs.isEmpty() ? "Zero DTCs stored" : dtcs.size() + " DTC(s) found";
+                    out.put("message", (mode == Mode.LOGGING) ? (baseMsg + " — log continuing") : baseMsg);
                     JSONArray arr = new JSONArray();
                     for (DtcEntry d : dtcs) arr.put(d.toJson());
                     out.put("dtcs", arr);
-                }
-                // If we switched to ABS temporarily and main mode is Engine logging/HUD, close ABS cleanly so next loop re-inits Engine
-                if (TrwAbsCheryA21Profile.ID.equals(profileId) && mode != Mode.IDLE) {
-                    target.closeSession(elm);
-                    currentConnectedProfileId = "";
-                } else if (mode == Mode.IDLE) {
-                    target.closeSession(elm);
-                    currentConnectedProfileId = "";
-                    elm.close();
                 }
             } catch (Throwable t) {
                 try {
@@ -311,8 +324,27 @@ public class DiagForegroundService extends Service {
                     out.put("message", "Error: " + t.getMessage());
                 } catch (Exception ignored) {}
                 lastError = t.getMessage();
+                // Force clean protocol re-init on next loop if something broke
+                currentConnectedProfileId = "";
             } finally {
+                try {
+                    VehicleProfile target = ProfileRegistry.get(profileId);
+                    if (isAbs && mode != Mode.IDLE) {
+                        // Close CAN ABS cleanly so workerLoop immediately re-inits Engine K-Line and resumes logging
+                        target.closeSession(elm);
+                        currentConnectedProfileId = "";
+                        statusText = "ABS done — resuming Engine log...";
+                    } else if (mode == Mode.IDLE) {
+                        target.closeSession(elm);
+                        currentConnectedProfileId = "";
+                        elm.close();
+                        statusText = "Stopped";
+                        releaseWakeLock();
+                        stopForeground(true);
+                    }
+                } catch (Throwable ignored) {}
                 lastDtcResult = out;
+                commandStatus = "";
                 commandBusy = false;
             }
         });
@@ -321,6 +353,7 @@ public class DiagForegroundService extends Service {
     public void triggerReadEcuInfo(final String profileId) {
         ensureForeground("Reading ECU Info...");
         commandBusy = true;
+        commandStatus = "Reading ECU ID & Odometer...";
         cmdQueue.offer(() -> {
             JSONObject out = new JSONObject();
             try {
@@ -339,18 +372,25 @@ public class DiagForegroundService extends Service {
                     if (v != null && v.contains("Car A")) activeCar = "Car A";
                     else if (v != null && v.contains("Car B")) activeCar = "Car B";
                 }
-                if (mode == Mode.IDLE) {
-                    target.closeSession(elm);
-                    currentConnectedProfileId = "";
-                    elm.close();
-                }
             } catch (Throwable t) {
                 try {
                     out.put("ok", false);
                     out.put("message", "Error: " + t.getMessage());
                 } catch (Exception ignored) {}
+                currentConnectedProfileId = "";
             } finally {
+                try {
+                    if (mode == Mode.IDLE) {
+                        ProfileRegistry.get(profileId).closeSession(elm);
+                        currentConnectedProfileId = "";
+                        elm.close();
+                        statusText = "Stopped";
+                        releaseWakeLock();
+                        stopForeground(true);
+                    }
+                } catch (Throwable ignored) {}
                 lastEcuInfo = out;
+                commandStatus = "";
                 commandBusy = false;
             }
         });
@@ -382,7 +422,7 @@ public class DiagForegroundService extends Service {
 
         while (running) {
             try {
-                // Always prioritize user commands immediately
+                // Prioritize user commands (Start/Stop/DTC/ABS/Info) immediately between frames
                 Runnable cmd;
                 while ((cmd = cmdQueue.poll()) != null) {
                     try { cmd.run(); } catch (Throwable t) { lastError = t.getMessage(); }
@@ -434,7 +474,8 @@ public class DiagForegroundService extends Service {
                 } else {
                     TelemetryFrame fr = prof.pollTelemetry(elm, sessionStartMs);
                     if (fr != null) {
-                        fr.injMs = TelemetryFrame.estimateInjMs(fr.loadPct, fr.stftPct, fr.ltftPct, fr.dfco, idleInjMs);
+                        fr.injMs = TelemetryFrame.estimateInjMs(
+                                fr.loadPct, fr.stftPct, fr.ltftPct, fr.dfco, deadtimeMs, fullLoadMs);
                         latestFrame = fr;
                         lastGoodFrameMs = fr.tsMs;
                         stallAlertSent = false;
@@ -443,8 +484,12 @@ public class DiagForegroundService extends Service {
                         if (m == Mode.LOGGING) {
                             if (logWriter == null) openLogWriter();
                             if (logWriter != null) {
-                                LogRepository.appendFrame(logWriter, fr);
-                                sessionSamples++;
+                                try {
+                                    logWriter.writeFrame(fr);
+                                    sessionSamples++;
+                                } catch (Throwable ioErr) {
+                                    lastError = "Disk write error: " + ioErr.getMessage();
+                                }
                             }
                         }
                         updateLiveHeatmap(fr);
@@ -507,22 +552,20 @@ public class DiagForegroundService extends Service {
     }
 
     private void updateLiveHeatmap(TelemetryFrame fr) {
-        if (fr.ectC < 70 || !fr.closedLoop || fr.dfco || fr.rpm < 600) return;
-        int[] rpmEdges = {650, 1100, 1600, 2100, 2600, 3200, 3800, 4500, 6500};
-        int[] mapEdges = {20, 35, 45, 55, 65, 75, 85, 106};
-        int ri = -1, mi = -1;
-        for (int i = 0; i < 8; i++) if (fr.rpm >= rpmEdges[i] && fr.rpm < rpmEdges[i + 1]) { ri = i; break; }
-        for (int i = 0; i < 7; i++) if (fr.mapKpa >= mapEdges[i] && fr.mapKpa < mapEdges[i + 1]) { mi = i; break; }
-        int ori = LogRepository.findNearestRpmBin(fr.rpm);
-        int oii = LogRepository.findInjBin(fr.injMs);
+        if (fr.ectC < minEctC || !fr.closedLoop || fr.dfco || fr.rpm < 550) return;
+        int rpmCol = LogRepository.findNearestRpmBin(fr.rpm);
+        int mapRow = LogRepository.findNearestMapBin(fr.mapKpa);
+        int injRow = LogRepository.findNearestInjBin(fr.injMs);
+        double trim = fr.stftPct + fr.ltftPct;
         synchronized (hmLock) {
-            if (ri >= 0 && mi >= 0) {
-                liveHmN[ri][mi]++;
-                liveHmSum[ri][mi] += (fr.stftPct + fr.ltftPct);
+            liveHmFilteredSamples++;
+            if (rpmCol >= 0 && mapRow >= 0) {
+                liveMapN[mapRow][rpmCol]++;
+                liveMapSum[mapRow][rpmCol] += trim;
             }
-            if (ori >= 0 && oii >= 0) {
-                liveOmN[ori][oii]++;
-                liveOmSum[ori][oii] += (fr.stftPct + fr.ltftPct);
+            if (rpmCol >= 0 && injRow >= 0) {
+                liveInjN[injRow][rpmCol]++;
+                liveInjSum[injRow][rpmCol] += trim;
             }
         }
     }
@@ -567,21 +610,18 @@ public class DiagForegroundService extends Service {
 
     private void openLogWriter() {
         closeLogWriter();
-        File f = logRepo.createNewLogFile(activeCar, activeFuel, activeProfileId, activeNote);
-        activeLogName = f.getName();
         try {
-            logWriter = new PrintWriter(new OutputStreamWriter(new FileOutputStream(f, true), StandardCharsets.UTF_8), true);
+            logWriter = logRepo.openNewCrashSafeLog(activeCar, activeFuel, activeProfileId, activeNote);
+            activeLogName = logWriter.getFile().getName();
         } catch (Throwable t) {
             lastError = "Cannot open log file: " + t.getMessage();
         }
     }
 
     private void closeLogWriter() {
-        PrintWriter pw = logWriter;
+        LogRepository.CrashSafeLogWriter w = logWriter;
         logWriter = null;
-        if (pw != null) {
-            try { pw.flush(); pw.close(); } catch (Throwable ignored) {}
-        }
+        if (w != null) w.close();
     }
 
     public JSONObject getSnapshotJson() {
@@ -601,9 +641,12 @@ public class DiagForegroundService extends Service {
             j.put("activeLog", activeLogName);
             j.put("logDir", logRepo.getLogDir().getAbsolutePath());
             j.put("commandBusy", commandBusy);
+            j.put("commandStatus", commandStatus);
             j.put("ttsHud", ttsHudEnabled);
             j.put("ttsKnock", ttsKnockAlert);
-            j.put("idleInjMs", idleInjMs);
+            j.put("deadtimeMs", deadtimeMs);
+            j.put("fullLoadMs", fullLoadMs);
+            j.put("minEctC", minEctC);
 
             long ageMs = (lastGoodFrameMs > 0) ? Math.max(0, System.currentTimeMillis() - lastGoodFrameMs) : -1;
             j.put("ageSec", ageMs >= 0 ? Math.round(ageMs / 100.0) / 10.0 : -1);
@@ -632,31 +675,9 @@ public class DiagForegroundService extends Service {
             }
 
             synchronized (hmLock) {
-                JSONArray hm = new JSONArray();
-                for (int r = 0; r < 8; r++) {
-                    JSONArray row = new JSONArray();
-                    for (int c = 0; c < 7; c++) {
-                        JSONObject cell = new JSONObject();
-                        cell.put("n", liveHmN[r][c]);
-                        cell.put("avg", liveHmN[r][c] > 0 ? Math.round((liveHmSum[r][c] / liveHmN[r][c]) * 10.0) / 10.0 : JSONObject.NULL);
-                        row.put(cell);
-                    }
-                    hm.put(row);
-                }
-                j.put("liveHeatmap", hm);
-
-                JSONArray om = new JSONArray();
-                for (int r = 0; r < 12; r++) {
-                    JSONArray row = new JSONArray();
-                    for (int c = 0; c < 10; c++) {
-                        JSONObject cell = new JSONObject();
-                        cell.put("n", liveOmN[r][c]);
-                        cell.put("avg", liveOmN[r][c] > 0 ? Math.round((liveOmSum[r][c] / liveOmN[r][c]) * 10.0) / 10.0 : JSONObject.NULL);
-                        row.put(cell);
-                    }
-                    om.put(row);
-                }
-                j.put("liveOmegasHeatmap", om);
+                j.put("liveHmSamples", liveHmFilteredSamples);
+                j.put("liveHeatmap", LogRepository.gridToJson(liveMapN, liveMapSum));
+                j.put("liveOmegasHeatmap", LogRepository.gridToJson(liveInjN, liveInjSum));
             }
 
             j.put("dtcResult", lastDtcResult);
@@ -671,7 +692,7 @@ public class DiagForegroundService extends Service {
             if (Build.VERSION.SDK_INT >= 29) {
                 try {
                     java.lang.reflect.Method m = Service.class.getMethod("startForeground", int.class, Notification.class, int.class);
-                    m.invoke(this, NOTIF_ID, n, 1); // FOREGROUND_SERVICE_TYPE_DATA_SYNC = 1
+                    m.invoke(this, NOTIF_ID, n, 1);
                 } catch (Throwable e) {
                     startForeground(NOTIF_ID, n);
                 }

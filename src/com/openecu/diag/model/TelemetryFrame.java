@@ -29,13 +29,19 @@ public class TelemetryFrame {
     public int evapFlow;
     public double injMs;
 
-    public static double estimateInjMs(int loadPct, double stftPct, double ltftPct, boolean dfco, double idleInjMs) {
+    /**
+     * Bosch ME7.9.7 petrol injector pulsewidth model:
+     *   ti = deadtimeMs + (loadPct / 100.0) * fullLoadMs * (1 + (stft + ltft) / 100.0)
+     * ME7.9.7 21 01 does not expose raw ti_w, so deadtimeMs (tvub) and fullLoadMs (rkti*100)
+     * can be tuned to match Landi Renzo Omegas's physical injector reading.
+     */
+    public static double estimateInjMs(int loadPct, double stftPct, double ltftPct,
+                                       boolean dfco, double deadtimeMs, double fullLoadMs) {
         if (dfco || loadPct <= 0) return 0.0;
-        double deadMs = 0.65;
-        double calIdle = Math.max(1.5, Math.min(6.0, idleInjMs));
-        double slopePerLoad = (calIdle - deadMs) / 20.0; // calibrated at warm idle Load ~20%
-        double trimMul = Math.max(0.7, Math.min(1.35, 1.0 + (stftPct + ltftPct) / 100.0));
-        return Math.max(deadMs, deadMs + loadPct * slopePerLoad * trimMul);
+        double dead = Math.max(0.10, Math.min(2.50, deadtimeMs));
+        double full = Math.max(3.0, Math.min(30.0, fullLoadMs));
+        double trimMul = Math.max(0.65, Math.min(1.40, 1.0 + (stftPct + ltftPct) / 100.0));
+        return Math.max(dead, dead + (loadPct / 100.0) * full * trimMul);
     }
 
     public boolean fanOn;
