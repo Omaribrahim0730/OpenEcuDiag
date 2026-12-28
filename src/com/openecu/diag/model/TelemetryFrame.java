@@ -1,0 +1,86 @@
+package com.openecu.diag.model;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public class TelemetryFrame {
+    public long tsMs;
+    public double elapsedSec;
+    public String profileId = "";
+    public String rawHex = "";
+
+    public double rpm;
+    public int idleTargetRpm;
+    public int mapKpa;
+    public double mafKgh;
+    public int loadPct;
+    public int ectC;
+    public int iatC;
+    public double battV;
+    public int vssKmh;
+    public double tpsPct;
+    public double appPct;
+    public double ignDeg;
+    public double[] krDeg = new double[4];
+    public double stftPct;
+    public double ltftPct;
+    public int rka;
+    public double o2V;
+    public int evapFlow;
+
+    public boolean fanOn;
+    public boolean inGear;
+    public boolean idleSw;
+    public boolean dfco;
+    public boolean closedLoop;
+    public boolean wot;
+
+    public int dtcCount;
+    public String firstDtc = "0000";
+    public int tbaFlags;
+    public int faultFlags;
+    public int ecuOdoKm;
+    public int ecuRunMin;
+
+    public JSONObject toJson() {
+        JSONObject j = new JSONObject();
+        try {
+            j.put("ts", tsMs);
+            j.put("t", Math.round(elapsedSec * 100.0) / 100.0);
+            j.put("profile", profileId);
+            j.put("rpm", Math.round(rpm));
+            j.put("idleTgt", idleTargetRpm);
+            j.put("map", mapKpa);
+            j.put("maf", Math.round(mafKgh * 10.0) / 10.0);
+            j.put("load", loadPct);
+            j.put("ect", ectC);
+            j.put("iat", iatC);
+            j.put("batt", Math.round(battV * 100.0) / 100.0);
+            j.put("vss", vssKmh);
+            j.put("tps", Math.round(tpsPct * 10.0) / 10.0);
+            j.put("app", Math.round(appPct * 10.0) / 10.0);
+            j.put("ign", Math.round(ignDeg * 10.0) / 10.0);
+            JSONArray ka = new JSONArray();
+            for (int i = 0; i < 4; i++) ka.put(Math.round(krDeg[i] * 100.0) / 100.0);
+            j.put("kr", ka);
+            j.put("stft", Math.round(stftPct * 10.0) / 10.0);
+            j.put("ltft", Math.round(ltftPct * 10.0) / 10.0);
+            j.put("rka", rka);
+            j.put("o2", Math.round(o2V * 100.0) / 100.0);
+            j.put("evap", evapFlow);
+            j.put("fan", fanOn);
+            j.put("inGear", inGear);
+            j.put("idleSw", idleSw);
+            j.put("dfco", dfco);
+            j.put("cl", closedLoop);
+            j.put("wot", wot);
+            j.put("dtcCount", dtcCount);
+            j.put("firstDtc", firstDtc);
+            j.put("tba", tbaFlags);
+            j.put("faultFlags", faultFlags);
+            j.put("odo", ecuOdoKm);
+            j.put("runMin", ecuRunMin);
+        } catch (Exception ignored) {}
+        return j;
+    }
+}

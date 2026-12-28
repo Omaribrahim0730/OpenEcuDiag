@@ -1,0 +1,895 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>OpenECU Diag</title>
+<style>
+  :root {
+    --bg: #0a0e14; --card: #131a24; --card2: #192230; --bdr: #243042;
+    --txt: #edf2f7; --mut: #8b9bb4; --cyan: #38bdf8; --grn: #22c55e;
+    --yel: #facc15; --red: #f87171; --org: #fb923c;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; -webkit-tap-highlight-color: transparent; }
+  body { background: var(--bg); color: var(--txt); padding-bottom: 72px; font-size: 14px; }
+  .hdr { position: sticky; top: 0; z-index: 20; background: #0d131c; border-bottom: 1px solid var(--bdr); padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .hdr-title { font-weight: 800; font-size: 15px; letter-spacing: .3px; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #475569; display: inline-block; flex-shrink: 0; }
+  .dot.ok { background: var(--grn); box-shadow: 0 0 8px var(--grn); }
+  .dot.log { background: var(--red); box-shadow: 0 0 8px var(--red); animation: pulse 1.2s infinite; }
+  .dot.warn { background: var(--yel); }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+  .status-line { font-size: 11px; color: var(--mut); max-width: 58%; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .page { display: none; padding: 10px 12px; }
+  .page.active { display: block; }
+  .card { background: var(--card); border: 1px solid var(--bdr); border-radius: 14px; padding: 12px; margin-bottom: 10px; }
+  .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .8px; color: var(--mut); margin-bottom: 4px; font-weight: 600; }
+  .big { font-size: 56px; font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; }
+  .med { font-size: 38px; font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .mini { background: var(--card2); border: 1px solid var(--bdr); border-radius: 10px; padding: 8px 4px; text-align: center; }
+  .mini .v { font-size: 18px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .mini .k { font-size: 10px; color: var(--mut); margin-top: 2px; }
+
+  .btn { border: none; border-radius: 10px; padding: 10px 12px; font-weight: 700; font-size: 13px; color: #0a0e14; background: var(--cyan); cursor: pointer; flex: 1; text-align: center; }
+  .btn:active { opacity: .78; }
+  .btn.red { background: var(--red); color: #0a0e14; }
+  .btn.grn { background: var(--grn); color: #0a0e14; }
+  .btn.yel { background: var(--yel); color: #0a0e14; }
+  .btn.sec { background: var(--card2); color: var(--txt); border: 1px solid var(--bdr); }
+  .btn.sm { padding: 6px 10px; font-size: 12px; flex: 0 0 auto; }
+
+  .pill { display: inline-block; padding: 3px 8px; border-radius: 99px; font-size: 11px; font-weight: 700; background: var(--card2); color: var(--mut); border: 1px solid var(--bdr); }
+  .pill.on { background: rgba(56,189,248,.18); color: var(--cyan); border-color: var(--cyan); }
+  .pill.grn { background: rgba(34,197,94,.18); color: var(--grn); border-color: var(--grn); }
+  .pill.red { background: rgba(248,113,113,.18); color: var(--red); border-color: var(--red); }
+  .pill.yel { background: rgba(250,204,21,.18); color: var(--yel); border-color: var(--yel); }
+
+  .c-grn { color: var(--grn); } .c-yel { color: var(--yel); } .c-red { color: var(--red); } .c-cyan { color: var(--cyan); } .c-mut { color: var(--mut); }
+
+  .barwrap { height: 12px; background: #090d12; border-radius: 6px; overflow: hidden; margin-top: 6px; }
+  .bar { height: 100%; transition: width .15s linear; }
+
+  canvas { width: 100%; display: block; background: #090d12; border-radius: 10px; border: 1px solid #1c2635; }
+  input, select { width: 100%; background: var(--card2); color: var(--txt); border: 1px solid var(--bdr); border-radius: 9px; padding: 9px 10px; font-size: 13px; margin-top: 4px; }
+  label { display: block; font-size: 12px; color: var(--mut); margin-top: 8px; }
+
+  .nav { position: fixed; bottom: 0; left: 0; right: 0; height: 62px; background: #0d131c; border-top: 1px solid var(--bdr); display: grid; grid-template-columns: repeat(5, 1fr); z-index: 30; }
+  .nav button { background: none; border: none; color: var(--mut); font-size: 11px; font-weight: 700; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; cursor: pointer; }
+  .nav button.active { color: var(--cyan); }
+  .nav .ico { font-size: 18px; line-height: 1; }
+
+  .cyl-row { margin-bottom: 10px; }
+  .cyl-bar-bg { position: relative; height: 22px; background: #090d12; border-radius: 6px; border: 1px solid #1e293b; overflow: hidden; margin-top: 4px; }
+  .cyl-mid { position: absolute; left: 50%; top: 0; bottom: 0; width: 2px; background: #475569; }
+  .cyl-fill { position: absolute; top: 2px; bottom: 2px; border-radius: 4px; transition: all .12s linear; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { padding: 6px 4px; border-bottom: 1px solid #1f2a3a; text-align: left; }
+  th { color: var(--mut); font-weight: 600; font-size: 11px; }
+  .hm-table td, .hm-table th { text-align: center; padding: 5px 2px; font-size: 11px; border: 1px solid #1c2635; font-variant-numeric: tabular-nums; }
+
+  .log-item { background: var(--card2); border: 1px solid var(--bdr); border-radius: 11px; padding: 10px; margin-bottom: 8px; }
+  .modal-bg { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.75); z-index: 50; padding: 16px; align-items: center; justify-content: center; }
+  .modal-bg.open { display: flex; }
+  .modal { background: var(--card); border: 1px solid var(--bdr); border-radius: 14px; padding: 14px; width: 100%; max-width: 420px; }
+  .chip-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+</style>
+</head>
+<body>
+
+<div class="hdr">
+  <div class="hdr-title"><span id="dot" class="dot"></span>OpenECU Diag</div>
+  <div id="hdrStatus" class="status-line">Disconnected</div>
+</div>
+
+<!-- ==================== PAGE 1: LIVE HUD & LOGGER ==================== -->
+<div id="pg-live" class="page active">
+  <div class="card">
+    <div class="row" style="margin-bottom:8px;">
+      <button class="btn red" onclick="setMode('LOGGING')">● START LOG</button>
+      <button class="btn" onclick="setMode('LIVE_HUD')">LIVE HUD</button>
+      <button class="btn sec" onclick="setMode('IDLE')">■ STOP</button>
+    </div>
+    <div class="row-between" style="font-size:12px;color:var(--mut);">
+      <span id="liveMeta">Car A • Petrol • 0 samples</span>
+      <span id="liveHz">0.0 Hz</span>
+    </div>
+    <div id="liveErr" style="display:none;margin-top:6px;font-size:12px;color:var(--red);"></div>
+  </div>
+
+  <div class="card">
+    <div class="row-between">
+      <div>
+        <div class="lbl">STFT (Short Term Fuel Trim)</div>
+        <div id="vStft" class="big c-mut">--.-%</div>
+      </div>
+      <div style="text-align:right;">
+        <div class="lbl">Upstream O2</div>
+        <div id="vO2" class="med c-cyan">-.--V</div>
+        <div id="vO2Lbl" style="font-weight:800;font-size:14px;">--</div>
+      </div>
+    </div>
+    <div class="barwrap"><div id="o2Bar" class="bar" style="width:0%;background:var(--cyan);"></div></div>
+    <div class="row-between" style="margin-top:8px;font-size:12px;color:var(--mut);">
+      <span id="vLtft">LTFT: --</span>
+      <span id="vRka">rka: --</span>
+      <span id="vEvap">EVAP: --</span>
+      <span id="vCl">CL: --</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="lbl">Live Knock Retard (Cyl 1 – 4)</div>
+    <div class="grid4">
+      <div class="mini"><div id="kr1" class="v">0.0°</div><div class="k">CYL 1</div></div>
+      <div class="mini"><div id="kr2" class="v">0.0°</div><div class="k">CYL 2</div></div>
+      <div class="mini"><div id="kr3" class="v">0.0°</div><div class="k">CYL 3</div></div>
+      <div class="mini"><div id="kr4" class="v">0.0°</div><div class="k">CYL 4</div></div>
+    </div>
+  </div>
+
+  <div class="grid4" style="margin-bottom:10px;">
+    <div class="mini"><div id="vRpm" class="v">--</div><div class="k">RPM</div></div>
+    <div class="mini"><div id="vMap" class="v">--</div><div class="k">MAP kPa</div></div>
+    <div class="mini"><div id="vMaf" class="v">--</div><div class="k">MAF kg/h</div></div>
+    <div class="mini"><div id="vLoad" class="v">--</div><div class="k">LOAD %</div></div>
+    <div class="mini"><div id="vEct" class="v">--</div><div class="k">ECT °C</div></div>
+    <div class="mini"><div id="vIat" class="v">--</div><div class="k">IAT °C</div></div>
+    <div class="mini"><div id="vIgn" class="v">--</div><div class="k">IGN °</div></div>
+    <div class="mini"><div id="vBatt" class="v">--</div><div class="k">BATT V</div></div>
+  </div>
+
+  <div class="card">
+    <div class="row-between" style="margin-bottom:6px;">
+      <div class="lbl" style="margin:0;">Live 40s — STFT (yellow) &amp; O2 (cyan)</div>
+      <div class="row" style="gap:4px;">
+        <span id="pFan" class="pill">FAN</span>
+        <span id="pDfco" class="pill">DFCO</span>
+        <span id="pGear" class="pill">GEAR</span>
+      </div>
+    </div>
+    <canvas id="hudChart" width="600" height="145" style="height:130px;"></canvas>
+    <div class="row" style="margin-top:8px;">
+      <button id="btnTtsHud" class="btn sec sm" style="flex:1;" onclick="toggleTts('hud')">🔇 Speak HUD: OFF</button>
+      <button id="btnTtsKr" class="btn sec sm" style="flex:1;" onclick="toggleTts('kr')">🔊 Knock Alert: ON</button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== PAGE 2: CYLINDER BALANCE 21 02 ==================== -->
+<div id="pg-cyl" class="page">
+  <div class="card">
+    <div class="lbl">Calibrated 21 02 Firing Balance (180° Crank Segment)</div>
+    <div style="font-size:12px;color:var(--mut);margin-bottom:8px;">
+      Calibrated order: <b>Cyl 1–4</b> (+µs = slower/weaker firing stroke; dead miss ≈ +1,000 µs).
+    </div>
+    <div class="row">
+      <button class="btn grn" onclick="setMode('CYL_BALANCE')">▶ START 21 02</button>
+      <button class="btn sec" onclick="setMode('IDLE')">■ STOP</button>
+      <button class="btn sec sm" onclick="resetCyl()">↺ Reset</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row-between" style="margin-bottom:8px;">
+      <span id="cylFrames" class="lbl" style="margin:0;">Frames: 0 | RPM: --</span>
+      <button class="btn sec sm" onclick="saveCylSnapshot()">📌 Save Compare Baseline</button>
+    </div>
+    <div id="cylBars"></div>
+  </div>
+
+  <div id="cylSnapCard" class="card" style="display:none;">
+    <div class="row-between">
+      <div class="lbl" style="margin:0;">Baseline Snapshot vs. Current (e.g. Petrol vs. CNG)</div>
+      <button class="btn sec sm" onclick="clearCylSnap()">✕</button>
+    </div>
+    <div id="cylSnapBody" style="margin-top:6px;"></div>
+  </div>
+</div>
+
+<!-- ==================== PAGE 3: LOGS & AUTO-ANALYZER ==================== -->
+<div id="pg-logs" class="page">
+  <div class="card">
+    <div class="row-between" style="margin-bottom:6px;">
+      <div class="lbl" style="margin:0;">Saved Logs</div>
+      <button class="btn sec sm" onclick="refreshLogs()">↻ Refresh</button>
+    </div>
+    <div id="logDirTxt" style="font-size:11px;color:var(--mut);word-break:break-all;margin-bottom:6px;">--</div>
+    <input id="logSearch" type="text" placeholder="Search by name, car, fuel, note..." oninput="refreshLogs()">
+    <div class="chip-row">
+      <button id="fAll" class="btn sm" onclick="setFuelFilter('ALL')">All</button>
+      <button id="fPet" class="btn sec sm" onclick="setFuelFilter('PETROL')">Petrol</button>
+      <button id="fCng" class="btn sec sm" onclick="setFuelFilter('CNG')">CNG</button>
+    </div>
+  </div>
+
+  <div id="logList"></div>
+
+  <div id="logAnalysisBox" style="display:none;">
+    <div class="card">
+      <div class="row-between" style="margin-bottom:6px;">
+        <div id="anTitle" style="font-weight:800;font-size:14px;">Log Analysis</div>
+        <button class="btn sec sm" onclick="document.getElementById('logAnalysisBox').style.display='none'">Close</button>
+      </div>
+      <div id="anSummary"></div>
+    </div>
+
+    <div class="card">
+      <div class="lbl">Interactive Log Chart</div>
+      <div class="chip-row" id="chartChans"></div>
+      <canvas id="logChart" width="700" height="220" style="height:200px;"></canvas>
+      <div class="row" style="margin-top:6px;">
+        <span style="font-size:11px;color:var(--mut);">Zoom:</span>
+        <input id="zoomRange" type="range" min="1" max="10" value="1" oninput="renderLogChart()" style="margin:0;flex:1;">
+        <span style="font-size:11px;color:var(--mut);">Pan:</span>
+        <input id="panRange" type="range" min="0" max="100" value="0" oninput="renderLogChart()" style="margin:0;flex:1;">
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="lbl">Knock by RPM Band &amp; High-Load Pulls</div>
+      <div id="anKnockPulls"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== PAGE 4: CNG MAP & DIFF ==================== -->
+<div id="pg-cng" class="page">
+  <div class="card">
+    <div class="lbl">RPM × MAP Fuel Trim Heatmap (STFT + LTFT %)</div>
+    <div class="row" style="margin-bottom:8px;">
+      <button id="hmLiveBtn" class="btn sm" style="flex:1;" onclick="setHmMode('LIVE')">Live Session</button>
+      <button id="hmDiffBtn" class="btn sec sm" style="flex:1;" onclick="setHmMode('DIFF')">Petrol vs CNG Diff</button>
+      <button class="btn sec sm" onclick="resetLiveHm()">↺</button>
+    </div>
+    <div id="hmDiffPickers" style="display:none;margin-bottom:8px;">
+      <label>Petrol Baseline Log:</label>
+      <select id="selPetLog"></select>
+      <label>CNG Target Log:</label>
+      <select id="selCngLog"></select>
+      <button class="btn grn" style="width:100%;margin-top:8px;" onclick="computeCngDiff()">Calculate CNG Map Corrections</button>
+    </div>
+    <div id="hmLegend" style="font-size:11px;color:var(--mut);margin-bottom:6px;">
+      Green = ±3% | Yellow = ±4–8% | Red = &gt;8% (lean + / rich −). Cell shows avg % and (n).
+    </div>
+    <div style="overflow-x:auto;" id="hmContainer"></div>
+  </div>
+</div>
+
+<!-- ==================== PAGE 5: DTC, ABS & SETUP ==================== -->
+<div id="pg-setup" class="page">
+  <div class="card">
+    <div class="lbl">Engine ECU Diagnostics (Active Profile)</div>
+    <div class="row" style="margin-bottom:8px;">
+      <button class="btn" onclick="readDtcs(false)">Read DTCs</button>
+      <button class="btn yel" onclick="clearDtcs(false)">Clear DTCs</button>
+      <button class="btn sec" onclick="readInfo()">ECU Info</button>
+    </div>
+    <div class="lbl" style="margin-top:10px;">TRW 46-Pin ABS (CAN 500k: 0x724 → 0x734)</div>
+    <div class="row">
+      <button class="btn" onclick="readDtcs(true)">Read ABS DTCs</button>
+      <button class="btn red" onclick="clearDtcs(true)">Clear ABS DTCs</button>
+    </div>
+    <div id="dtcBox" style="margin-top:10px;font-size:12px;color:var(--mut);">Tap a diagnostic action above.</div>
+    <div id="infoBox" style="margin-top:8px;font-size:12px;"></div>
+  </div>
+
+  <div class="card">
+    <div class="lbl">Vehicle Profile &amp; ELM327 Setup (Modular)</div>
+    <label>Vehicle / ECU Profile (switch for other cars):</label>
+    <select id="selProfile" onchange="saveCfg()"></select>
+    <div id="profDesc" style="font-size:11px;color:var(--mut);margin-top:4px;"></div>
+
+    <label>Paired Bluetooth ELM327 Adapter:</label>
+    <div class="row">
+      <select id="selBt" style="flex:1;" onchange="pickBt()"></select>
+      <button class="btn sec sm" onclick="loadBt()">↻</button>
+    </div>
+    <label>Manual ELM327 MAC Address:</label>
+    <input id="inMac" type="text" value="00:1D:A5:08:B7:16" onchange="saveCfg()">
+
+    <div class="grid2">
+      <div>
+        <label>Vehicle Label:</label>
+        <input id="inCar" type="text" value="Car A" onchange="saveCfg()">
+      </div>
+      <div>
+        <label>Active Fuel Tag:</label>
+        <select id="selFuel" onchange="saveCfg()">
+          <option value="Petrol">Petrol</option>
+          <option value="CNG">CNG</option>
+        </select>
+      </div>
+    </div>
+    <label>Session Note (saved in log header):</label>
+    <input id="inNote" type="text" placeholder="e.g. Cold start, CNG pulls, after injector swap" onchange="saveCfg()">
+    <button class="btn grn" style="width:100%;margin-top:10px;" onclick="saveCfg(true)">Save Configuration</button>
+  </div>
+</div>
+
+<!-- Tag/Rename Modal -->
+<div id="editModal" class="modal-bg">
+  <div class="modal">
+    <div class="lbl">Organize &amp; Tag Log</div>
+    <input id="edOrig" type="hidden">
+    <label>Filename:</label><input id="edName" type="text">
+    <label>Car:</label><input id="edCar" type="text">
+    <label>Fuel:</label>
+    <select id="edFuel"><option>Petrol</option><option>CNG</option></select>
+    <label>Note:</label><input id="edNote" type="text">
+    <div class="row" style="margin-top:12px;">
+      <button class="btn grn" onclick="submitEdit()">Save</button>
+      <button class="btn sec" onclick="closeEdit()">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- Bottom Nav -->
+<div class="nav">
+  <button id="nv-live" class="active" onclick="go('live')"><span class="ico">⚡</span>Live</button>
+  <button id="nv-cyl" onclick="go('cyl')"><span class="ico">📊</span>Cyl 2102</button>
+  <button id="nv-logs" onclick="go('logs')"><span class="ico">📁</span>Logs</button>
+  <button id="nv-cng" onclick="go('cng')"><span class="ico">🗺️</span>CNG Map</button>
+  <button id="nv-setup" onclick="go('setup')"><span class="ico">🔧</span>DTC/Car</button>
+</div>
+
+<script>
+const B = window.AndroidBridge;
+const hudHist = [];
+const MAX_HUD = 100;
+let curTab = 'live';
+let fuelFilter = 'ALL';
+let hmMode = 'LIVE';
+let profiles = [];
+let lastAn = null;
+let cylSnap = null;
+let ttsHud = false, ttsKr = true;
+let activeChans = { rpm: true, map: true, stft: true, kr3: true, o2: false, ect: false, ign: false, evap: false };
+const CHAN_COLORS = { rpm:'#38bdf8', map:'#a78bfa', stft:'#facc15', kr3:'#f87171', kr4:'#fb923c', o2:'#22d3ee', ect:'#34d399', ign:'#f472b6', evap:'#94a3b8' };
+const RPM_LABELS = ['650-1.1k','1.1-1.6k','1.6-2.1k','2.1-2.6k','2.6-3.2k','3.2-3.8k','3.8-4.5k','4.5k+'];
+const MAP_LABELS = ['20-35','35-45','45-55','55-65','65-75','75-85','85+'];
+let lastDtcTs = 0, lastInfoTs = 0;
+
+function go(tab) {
+  curTab = tab;
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.nav button').forEach(b => b.classList.remove('active'));
+  document.getElementById('pg-' + tab).classList.add('active');
+  document.getElementById('nv-' + tab).classList.add('active');
+  if (tab === 'logs') refreshLogs();
+  if (tab === 'cng') populateDiffDropdowns();
+}
+
+function init() {
+  try {
+    profiles = JSON.parse(B.getProfiles());
+    const sel = document.getElementById('selProfile');
+    sel.innerHTML = '';
+    profiles.filter(p => p.module === 'ENGINE').forEach(p => {
+      const o = document.createElement('option');
+      o.value = p.id; o.textContent = p.name;
+      sel.appendChild(o);
+    });
+  } catch (e) {}
+  loadBt();
+  buildChartChanButtons();
+  pollState();
+  setInterval(pollState, 380);
+}
+
+function loadBt() {
+  try {
+    const devs = JSON.parse(B.getPairedDevices());
+    const sel = document.getElementById('selBt');
+    sel.innerHTML = '<option value="">-- Select Paired ELM327 --</option>';
+    devs.forEach(d => {
+      const o = document.createElement('option');
+      o.value = d.mac; o.textContent = d.name + ' (' + d.mac + ')';
+      sel.appendChild(o);
+    });
+  } catch (e) {}
+}
+
+function pickBt() {
+  const v = document.getElementById('selBt').value;
+  if (v) { document.getElementById('inMac').value = v; saveCfg(); }
+}
+
+function saveCfg(showAlert) {
+  const mac = document.getElementById('inMac').value.trim();
+  const prof = document.getElementById('selProfile').value;
+  const car = document.getElementById('inCar').value.trim() || 'Car A';
+  const fuel = document.getElementById('selFuel').value;
+  const note = document.getElementById('inNote').value.trim();
+  const po = profiles.find(x => x.id === prof);
+  document.getElementById('profDesc').textContent = po ? po.desc : '';
+  B.saveConfig(mac, prof, car, fuel, note);
+  if (showAlert) alert('Configuration saved!');
+}
+
+function setMode(m) { saveCfg(false); B.setMode(m); }
+function resetCyl() { B.resetCylStats(); }
+function resetLiveHm() { B.resetLiveHeatmap(); }
+function toggleTts(which) {
+  if (which === 'hud') ttsHud = !ttsHud;
+  if (which === 'kr') ttsKr = !ttsKr;
+  B.setTts(ttsHud, ttsKr);
+  updateTtsButtons();
+}
+function updateTtsButtons() {
+  document.getElementById('btnTtsHud').textContent = (ttsHud ? '🔊 Speak HUD: ON' : '🔇 Speak HUD: OFF');
+  document.getElementById('btnTtsKr').textContent = (ttsKr ? '🔊 Knock Alert: ON' : '🔇 Knock Alert: OFF');
+}
+
+function readDtcs(isAbs) {
+  const pid = isAbs ? 'chery_a21_trw_abs' : document.getElementById('selProfile').value;
+  document.getElementById('dtcBox').innerHTML = '<span class="c-cyan">Reading DTCs from ' + pid + '...</span>';
+  B.readDtcs(pid);
+}
+function clearDtcs(isAbs) {
+  const pid = isAbs ? 'chery_a21_trw_abs' : document.getElementById('selProfile').value;
+  if (!confirm('Clear all stored DTCs on ' + (isAbs ? 'TRW ABS' : 'Engine ECU') + '?\n(Engine clear also resets fuel trims/rka/knock memory)')) return;
+  document.getElementById('dtcBox').innerHTML = '<span class="c-yel">Clearing DTCs...</span>';
+  B.clearDtcs(pid);
+}
+function readInfo() {
+  const pid = document.getElementById('selProfile').value;
+  document.getElementById('infoBox').innerHTML = '<span class="c-cyan">Reading ECU ID & Odometer...</span>';
+  B.readEcuInfo(pid);
+}
+
+let syncedInitial = false;
+function pollState() {
+  try {
+    const s = JSON.parse(B.getState());
+    if (!syncedInitial && s.mac) {
+      syncedInitial = true;
+      document.getElementById('inMac').value = s.mac;
+      if (s.profileId) document.getElementById('selProfile').value = s.profileId;
+      if (s.car) document.getElementById('inCar').value = s.car;
+      if (s.fuel) document.getElementById('selFuel').value = s.fuel;
+      if (s.note) document.getElementById('inNote').value = s.note;
+      ttsHud = !!s.ttsHud; ttsKr = !!s.ttsKnock;
+      updateTtsButtons();
+      const po = profiles.find(x => x.id === s.profileId);
+      document.getElementById('profDesc').textContent = po ? po.desc : '';
+    }
+
+    const dot = document.getElementById('dot');
+    dot.className = 'dot' + (s.mode === 'LOGGING' ? ' log' : (s.connected ? ' ok' : (s.mode !== 'IDLE' ? ' warn' : '')));
+    document.getElementById('hdrStatus').textContent = s.status || s.mode;
+    document.getElementById('liveMeta').textContent = `${s.car || 'Car A'} • ${s.fuel || 'Petrol'} • ${s.samples || 0} samples` + (s.activeLog ? ' • ' + s.activeLog : '');
+    document.getElementById('liveHz').textContent = (s.hz || 0).toFixed(1) + ' Hz';
+    if (s.logDir) document.getElementById('logDirTxt').textContent = 'Folder: ' + s.logDir;
+
+    const errEl = document.getElementById('liveErr');
+    if (s.error && s.mode !== 'IDLE') { errEl.style.display = 'block'; errEl.textContent = s.error; }
+    else { errEl.style.display = 'none'; }
+
+    if (s.frame) renderLiveFrame(s.frame);
+    if (curTab === 'cyl') renderCylBalance(s.balance, s.balanceStats);
+    if (curTab === 'cng' && hmMode === 'LIVE' && s.liveHeatmap) renderHeatmapTable(s.liveHeatmap, false);
+
+    if (s.dtcResult && s.dtcResult.ts && s.dtcResult.ts !== lastDtcTs) {
+      lastDtcTs = s.dtcResult.ts;
+      renderDtcResult(s.dtcResult);
+    }
+    if (s.ecuInfo && s.ecuInfo.ts && s.ecuInfo.ts !== lastInfoTs) {
+      lastInfoTs = s.ecuInfo.ts;
+      renderEcuInfo(s.ecuInfo);
+    }
+  } catch (e) {}
+}
+
+function renderLiveFrame(f) {
+  const stEl = document.getElementById('vStft');
+  stEl.textContent = (f.stft >= 0 ? '+' : '') + f.stft.toFixed(1) + '%';
+  stEl.className = 'big ' + (Math.abs(f.stft) <= 5 ? 'c-grn' : (Math.abs(f.stft) <= 12 ? 'c-yel' : 'c-red'));
+
+  document.getElementById('vO2').textContent = f.o2.toFixed(2) + 'V';
+  const ol = document.getElementById('vO2Lbl');
+  const ob = document.getElementById('o2Bar');
+  ob.style.width = Math.min(100, f.o2 * 100) + '%';
+  if (f.o2 < 0.25) { ol.textContent = 'LEAN'; ol.className = 'c-red'; ob.style.background = '#f87171'; }
+  else if (f.o2 > 0.60) { ol.textContent = 'RICH'; ol.className = 'c-grn'; ob.style.background = '#22c55e'; }
+  else { ol.textContent = 'MID'; ol.className = 'c-yel'; ob.style.background = '#facc15'; }
+
+  document.getElementById('vLtft').textContent = 'LTFT: ' + (f.ltft >= 0 ? '+' : '') + f.ltft.toFixed(1) + '%';
+  document.getElementById('vRka').textContent = 'rka: ' + (f.rka >= 0 ? '+' : '') + f.rka;
+  document.getElementById('vEvap').textContent = 'EVAP: ' + f.evap;
+  document.getElementById('vCl').textContent = 'CL: ' + (f.cl ? 'CLOSED' : 'OPEN');
+
+  for (let i = 0; i < 4; i++) {
+    const el = document.getElementById('kr' + (i + 1));
+    const v = f.kr ? f.kr[i] : 0;
+    el.textContent = v.toFixed(1) + '°';
+    el.className = 'v ' + (v >= 3.5 ? 'c-red' : (v > 0 ? 'c-yel' : 'c-grn'));
+  }
+
+  document.getElementById('vRpm').textContent = f.rpm;
+  document.getElementById('vMap').textContent = f.map;
+  document.getElementById('vMaf').textContent = f.maf.toFixed(1);
+  document.getElementById('vLoad').textContent = f.load;
+  document.getElementById('vEct').textContent = f.ect;
+  document.getElementById('vIat').textContent = f.iat;
+  document.getElementById('vIgn').textContent = f.ign.toFixed(1);
+  document.getElementById('vBatt').textContent = f.batt.toFixed(1);
+
+  document.getElementById('pFan').className = 'pill' + (f.fan ? ' on' : '');
+  document.getElementById('pDfco').className = 'pill' + (f.dfco ? ' yel' : '');
+  document.getElementById('pGear').className = 'pill' + (f.inGear ? ' grn' : '');
+
+  if (hudHist.length === 0 || hudHist[hudHist.length - 1].ts !== f.ts) {
+    hudHist.push({ ts: f.ts, stft: f.stft, o2: f.o2 });
+    if (hudHist.length > MAX_HUD) hudHist.shift();
+    if (curTab === 'live') drawHudChart();
+  }
+}
+
+function drawHudChart() {
+  const c = document.getElementById('hudChart');
+  const ctx = c.getContext('2d');
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+  ctx.strokeStyle = '#1c2635'; ctx.lineWidth = 1;
+  [0.25, 0.5, 0.75].forEach(r => { ctx.beginPath(); ctx.moveTo(0, H * r); ctx.lineTo(W, H * r); ctx.stroke(); });
+  // 0% line for STFT (-15..+25)
+  const y0 = H * (25 / 40);
+  ctx.strokeStyle = '#334155'; ctx.setLineDash([4, 4]);
+  ctx.beginPath(); ctx.moveTo(0, y0); ctx.lineTo(W, y0); ctx.stroke();
+  ctx.setLineDash([]);
+  if (hudHist.length < 2) return;
+
+  ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2;
+  ctx.beginPath();
+  hudHist.forEach((p, i) => {
+    const x = (i / (MAX_HUD - 1)) * W;
+    const y = H - Math.max(0, Math.min(1, p.o2)) * H;
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+
+  ctx.strokeStyle = '#facc15'; ctx.lineWidth = 3;
+  ctx.beginPath();
+  hudHist.forEach((p, i) => {
+    const x = (i / (MAX_HUD - 1)) * W;
+    const y = H - Math.max(0, Math.min(1, (p.stft + 15) / 40)) * H;
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+}
+
+let lastBalStats = null;
+function renderCylBalance(cb, st) {
+  lastBalStats = st;
+  const n = st ? st.n : 0;
+  document.getElementById('cylFrames').textContent = `Frames: ${n} | RPM: ${cb ? cb.rpm : '--'} | Stroke: ${cb ? (cb.meanUs/1000).toFixed(2) : '--'} ms`;
+  let html = '';
+  for (let i = 0; i < 4; i++) {
+    const live = cb ? cb.devUs[i] : 0;
+    const avg = st ? st.avgUs[i] : 0;
+    const mx = st ? st.maxUs[i] : 0;
+    const g2 = st ? st.gt200[i] : 0;
+    const g4 = st ? st.gt400[i] : 0;
+    const pct = Math.min(50, Math.abs(live) / 600 * 50);
+    const left = live >= 0 ? 50 : (50 - pct);
+    const col = live > 350 ? '#f87171' : (live > 180 ? '#facc15' : (live < -50 ? '#22c55e' : '#38bdf8'));
+    html += `<div class="cyl-row">
+      <div class="row-between" style="font-size:12px;">
+        <b>CYL ${i+1}</b>
+        <span>Live: <b style="color:${col}">${live>=0?'+':''}${live} µs</b> | Avg: <b>${avg>=0?'+':''}${avg} µs</b></span>
+      </div>
+      <div class="cyl-bar-bg">
+        <div class="cyl-mid"></div>
+        <div class="cyl-fill" style="left:${left}%;width:${Math.max(1.5,pct)}%;background:${col};"></div>
+      </div>
+      <div class="row-between" style="font-size:11px;color:var(--mut);margin-top:2px;">
+        <span>Max slow: +${mx} µs</span>
+        <span>Dips &gt;200µs: <b>${g2}</b> | &gt;400µs: <b class="${g4>0?'c-red':''}">${g4}</b></span>
+      </div>
+    </div>`;
+  }
+  document.getElementById('cylBars').innerHTML = html;
+  if (cylSnap && st) renderCylSnapCompare(st);
+}
+
+function saveCylSnapshot() {
+  if (!lastBalStats || lastBalStats.n === 0) { alert('Start 21 02 first to capture frames!'); return; }
+  cylSnap = JSON.parse(JSON.stringify(lastBalStats));
+  document.getElementById('cylSnapCard').style.display = 'block';
+  renderCylSnapCompare(lastBalStats);
+}
+function clearCylSnap() { cylSnap = null; document.getElementById('cylSnapCard').style.display = 'none'; }
+function renderCylSnapCompare(cur) {
+  let h = '<table><tr><th>Cyl</th><th>Baseline Avg</th><th>Current Avg</th><th>Delta</th></tr>';
+  for (let i = 0; i < 4; i++) {
+    const d = cur.avgUs[i] - cylSnap.avgUs[i];
+    h += `<tr><td><b>Cyl ${i+1}</b></td><td>${cylSnap.avgUs[i]>=0?'+':''}${cylSnap.avgUs[i]} µs</td>
+      <td>${cur.avgUs[i]>=0?'+':''}${cur.avgUs[i]} µs</td>
+      <td class="${d>40?'c-red':(d<-40?'c-grn':'')}">${d>=0?'+':''}${d} µs</td></tr>`;
+  }
+  h += '</table>';
+  document.getElementById('cylSnapBody').innerHTML = h;
+}
+
+function setFuelFilter(f) {
+  fuelFilter = f;
+  document.getElementById('fAll').className = 'btn sm ' + (f==='ALL'?'':'sec');
+  document.getElementById('fPet').className = 'btn sm ' + (f==='PETROL'?'':'sec');
+  document.getElementById('fCng').className = 'btn sm ' + (f==='CNG'?'':'sec');
+  refreshLogs();
+}
+
+function refreshLogs() {
+  try {
+    const q = document.getElementById('logSearch').value || '';
+    const logs = JSON.parse(B.listLogs(q, fuelFilter));
+    const el = document.getElementById('logList');
+    if (!logs.length) {
+      el.innerHTML = '<div class="card c-mut" style="text-align:center;">No logs found matching filter.</div>';
+      return;
+    }
+    el.innerHTML = logs.map(l => {
+      const dt = new Date(l.modifiedMs).toLocaleString();
+      const fc = l.fuel.toUpperCase().includes('CNG') ? 'grn' : 'on';
+      return `<div class="log-item">
+        <div class="row-between">
+          <b style="font-size:13px;word-break:break-all;">${escHtml(l.name)}</b>
+          <span class="pill ${fc}">${escHtml(l.fuel)}</span>
+        </div>
+        <div style="font-size:11px;color:var(--mut);margin:4px 0;">
+          ${escHtml(l.car)} • ${l.sizeKb} KB • ${dt}${l.note ? ' • ' + escHtml(l.note) : ''}
+        </div>
+        <div class="row" style="margin-top:6px;">
+          <button class="btn sm" onclick="openAnalyze('${escJs(l.name)}')">📈 Analyze &amp; Chart</button>
+          <button class="btn sec sm" onclick="openEdit('${escJs(l.name)}','${escJs(l.car)}','${escJs(l.fuel)}','${escJs(l.note)}')">✏️ Tag</button>
+          <button class="btn red sm" onclick="delLog('${escJs(l.name)}')">🗑️</button>
+        </div>
+      </div>`;
+    }).join('');
+  } catch (e) {}
+}
+
+function openEdit(name, car, fuel, note) {
+  document.getElementById('edOrig').value = name;
+  document.getElementById('edName').value = name;
+  document.getElementById('edCar').value = car;
+  document.getElementById('edFuel').value = fuel.toUpperCase().includes('CNG') ? 'CNG' : 'Petrol';
+  document.getElementById('edNote').value = note;
+  document.getElementById('editModal').classList.add('open');
+}
+function closeEdit() { document.getElementById('editModal').classList.remove('open'); }
+function submitEdit() {
+  const r = B.renameTagLog(
+    document.getElementById('edOrig').value,
+    document.getElementById('edName').value,
+    document.getElementById('edCar').value,
+    document.getElementById('edFuel').value,
+    document.getElementById('edNote').value
+  );
+  closeEdit();
+  if (!r.startsWith('OK:')) alert(r);
+  refreshLogs();
+}
+function delLog(name) {
+  if (!confirm('Delete log "' + name + '" permanently?')) return;
+  B.deleteLog(name);
+  refreshLogs();
+}
+
+function openAnalyze(name) {
+  const box = document.getElementById('logAnalysisBox');
+  box.style.display = 'block';
+  document.getElementById('anTitle').textContent = 'Analyzing ' + name + '...';
+  setTimeout(() => {
+    try {
+      const an = JSON.parse(B.analyzeLog(name));
+      if (an.error) { document.getElementById('anSummary').innerHTML = '<span class="c-red">' + escHtml(an.error) + '</span>'; return; }
+      lastAn = an;
+      document.getElementById('anTitle').textContent = an.name + ` (${an.count} samples)`;
+      const s = an.summary;
+      document.getElementById('anSummary').innerHTML = `
+        <div class="grid4" style="margin-bottom:8px;">
+          <div class="mini"><div class="v">${Math.round(s.durSec/60)}m</div><div class="k">DURATION</div></div>
+          <div class="mini"><div class="v">${s.maxRpm}</div><div class="k">MAX RPM</div></div>
+          <div class="mini"><div class="v">${s.maxMap}</div><div class="k">MAX MAP</div></div>
+          <div class="mini"><div class="v">${s.odoKm} km</div><div class="k">TRIP ODO</div></div>
+        </div>
+        <table>
+          <tr><th>Idle STFT (EVAP=0)</th><td><b>${fmtSign(s.idleStftEv0)}%</b> (n=${s.idleEv0N}) | EVAP&gt;0: <b>${fmtSign(s.idleStftEv1)}%</b> (n=${s.idleEv1N})</td></tr>
+          <tr><th>Idle MAP / MAF / O2</th><td>${s.idleMap} kPa | ${s.idleMaf} kg/h | O2≥0.45V: <b>${s.idleO2RichPct}%</b></td></tr>
+          <tr><th>LTFT / rka Range</th><td>LTFT: <b>${fmtSign(s.ltft)}%</b> | rka: <b>${s.rkaMin} .. ${s.rkaMax}</b></td></tr>
+          <tr><th>Temp &amp; Fan</th><td>ECT ${s.minEct}–${s.maxEct}°C | IAT ${s.minIat}–${s.maxIat}°C | Fan: ${s.fanCycles}x (ON ${s.fanOnEct}°C / OFF ${s.fanOffEct}°C)</td></tr>
+          <tr><th>Battery &amp; Speed</th><td>${s.minBatt}–${s.maxBatt}V | Max VSS: ${s.maxVss} km/h | Odo: ${s.odoLast} km</td></tr>
+          <tr><th>Knock (C1/C2/C3/C4)</th><td>Max: <b>${s.krMax[0]}° / ${s.krMax[1]}° / <span class="${s.krMax[2]>0?'c-red':''}">${s.krMax[2]}°</span> / <span class="${s.krMax[3]>0?'c-yel':''}">${s.krMax[3]}°</span></b> (${s.krCount.join('/')})</td></tr>
+        </table>`;
+
+      let kp = '<table><tr><th>RPM Band (MAP≥60)</th><th>Samples</th><th>Max KR3</th><th>Max KR4</th></tr>';
+      s.knockZones.forEach(z => {
+        kp += `<tr><td>${z.band}</td><td>${z.n}</td><td class="${z.kr3>=3?'c-red':(z.kr3>0?'c-yel':'')}">${z.kr3}°</td><td class="${z.kr4>0?'c-yel':''}">${z.kr4}°</td></tr>`;
+      });
+      kp += '</table>';
+      if (an.pulls && an.pulls.length) {
+        kp += '<div class="lbl" style="margin-top:10px;">Detected High-Load Pulls (MAP ≥ 75 kPa)</div>';
+        kp += '<table><tr><th>Time</th><th>Dur</th><th>Max RPM</th><th>MAP</th><th>IAT</th><th>KR3/KR4</th></tr>';
+        an.pulls.forEach(p => {
+          kp += `<tr><td>${p.tSec}s</td><td>${p.durSec}s</td><td><b>${p.maxRpm}</b></td><td>${p.maxMap}</td><td>${p.iat}°C</td><td>${p.kr3}° / ${p.kr4}°</td></tr>`;
+        });
+        kp += '</table>';
+      }
+      document.getElementById('anKnockPulls').innerHTML = kp;
+      document.getElementById('zoomRange').value = 1;
+      document.getElementById('panRange').value = 0;
+      renderLogChart();
+      box.scrollIntoView({ behavior: 'smooth' });
+    } catch (e) {
+      document.getElementById('anSummary').innerHTML = '<span class="c-red">' + escHtml(String(e)) + '</span>';
+    }
+  }, 30);
+}
+
+function buildChartChanButtons() {
+  const keys = ['rpm','map','stft','kr3','kr4','o2','ect','ign','evap'];
+  document.getElementById('chartChans').innerHTML = keys.map(k =>
+    `<button id="ch-${k}" class="pill ${activeChans[k]?'on':''}" style="cursor:pointer;border-color:${activeChans[k]?CHAN_COLORS[k]:''};color:${activeChans[k]?CHAN_COLORS[k]:''}" onclick="toggleChan('${k}')">${k.toUpperCase()}</button>`
+  ).join('');
+}
+function toggleChan(k) {
+  activeChans[k] = !activeChans[k];
+  buildChartChanButtons();
+  renderLogChart();
+}
+
+function renderLogChart() {
+  if (!lastAn || !lastAn.points || lastAn.points.length < 2) return;
+  const pts = lastAn.points;
+  const zoom = Number(document.getElementById('zoomRange').value);
+  const pan = Number(document.getElementById('panRange').value) / 100;
+  const winLen = Math.max(10, Math.floor(pts.length / zoom));
+  const start = Math.floor((pts.length - winLen) * pan);
+  const view = pts.slice(start, start + winLen);
+
+  const c = document.getElementById('logChart');
+  const ctx = c.getContext('2d');
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+  ctx.strokeStyle = '#1c2635'; ctx.lineWidth = 1;
+  [0.25, 0.5, 0.75].forEach(r => { ctx.beginPath(); ctx.moveTo(0, H * r); ctx.lineTo(W, H * r); ctx.stroke(); });
+
+  const RANGES = { rpm:[0,6000], map:[15,105], stft:[-20,25], kr3:[0,8], kr4:[0,8], o2:[0,1], ect:[20,105], ign:[-20,50], evap:[0,255] };
+  Object.keys(activeChans).forEach(k => {
+    if (!activeChans[k]) return;
+    const [mn, mx] = RANGES[k] || [0, 100];
+    ctx.strokeStyle = CHAN_COLORS[k] || '#fff';
+    ctx.lineWidth = (k === 'kr3' || k === 'stft') ? 2.5 : 1.8;
+    ctx.beginPath();
+    view.forEach((p, i) => {
+      const x = (i / Math.max(1, view.length - 1)) * W;
+      const v = p[k] ?? 0;
+      const y = H - Math.max(0, Math.min(1, (v - mn) / (mx - mn))) * H;
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  });
+  ctx.fillStyle = '#94a3b8'; ctx.font = '12px sans-serif';
+  ctx.fillText(`t: ${view[0].t}s → ${view[view.length-1].t}s`, 8, 16);
+}
+
+function setHmMode(m) {
+  hmMode = m;
+  document.getElementById('hmLiveBtn').className = 'btn sm ' + (m==='LIVE'?'':'sec');
+  document.getElementById('hmDiffBtn').className = 'btn sm ' + (m==='DIFF'?'':'sec');
+  document.getElementById('hmDiffPickers').style.display = (m==='DIFF') ? 'block' : 'none';
+  if (m === 'DIFF') populateDiffDropdowns();
+}
+
+function populateDiffDropdowns() {
+  try {
+    const logs = JSON.parse(B.listLogs('', 'ALL'));
+    const sp = document.getElementById('selPetLog');
+    const sc = document.getElementById('selCngLog');
+    const prevP = sp.value, prevC = sc.value;
+    sp.innerHTML = ''; sc.innerHTML = '';
+    logs.forEach(l => {
+      const o1 = document.createElement('option'); o1.value = l.name; o1.textContent = `[${l.fuel}] ${l.name}`;
+      const o2 = o1.cloneNode(true);
+      sp.appendChild(o1); sc.appendChild(o2);
+    });
+    if (prevP) sp.value = prevP;
+    if (prevC) sc.value = prevC;
+  } catch (e) {}
+}
+
+function computeCngDiff() {
+  try {
+    const pName = document.getElementById('selPetLog').value;
+    const cName = document.getElementById('selCngLog').value;
+    if (!pName || !cName) return;
+    const pAn = JSON.parse(B.analyzeLog(pName));
+    const cAn = JSON.parse(B.analyzeLog(cName));
+    if (pAn.error || cAn.error) { alert(pAn.error || cAn.error); return; }
+    const diff = [];
+    for (let r = 0; r < 8; r++) {
+      const row = [];
+      for (let c = 0; c < 7; c++) {
+        const pc = pAn.heatmap[r][c], cc = cAn.heatmap[r][c];
+        if (pc.n >= 3 && cc.n >= 3 && pc.avg !== null && cc.avg !== null) {
+          row.push({ n: Math.min(pc.n, cc.n), avg: Math.round((cc.avg - pc.avg) * 10) / 10 });
+        } else {
+          row.push({ n: 0, avg: null });
+        }
+      }
+      diff.push(row);
+    }
+    renderHeatmapTable(diff, true);
+  } catch (e) {
+    alert('Diff error: ' + e);
+  }
+}
+
+window.handleAndroidBack = function() {
+  const em = document.getElementById('editModal');
+  if (em && em.classList.contains('open')) { closeEdit(); return true; }
+  const ab = document.getElementById('logAnalysisBox');
+  if (ab && ab.style.display === 'block') { ab.style.display = 'none'; return true; }
+  if (curTab !== 'live') { go('live'); return true; }
+  return false;
+};
+
+function renderHeatmapTable(grid, isDiff) {
+  let h = '<table class="hm-table"><tr><th>RPM \\ MAP</th>' + MAP_LABELS.map(m => `<th>${m}</th>`).join('') + '</tr>';
+  for (let r = 0; r < 8; r++) {
+    h += `<tr><th>${RPM_LABELS[r]}</th>`;
+    for (let c = 0; c < 7; c++) {
+      const cell = grid[r][c];
+      if (!cell || cell.n === 0 || cell.avg === null) {
+        h += '<td style="color:#334155;">—</td>';
+      } else {
+        const a = Math.abs(cell.avg);
+        const bg = a <= 3 ? 'rgba(34,197,94,.22)' : (a <= 8 ? 'rgba(250,204,21,.22)' : 'rgba(248,113,113,.28)');
+        const fg = a <= 3 ? '#4ade80' : (a <= 8 ? '#fde047' : '#fca5a5');
+        h += `<td style="background:${bg};color:${fg};"><b>${fmtSign(cell.avg)}</b><div style="font-size:9px;opacity:.75;">(${cell.n})</div></td>`;
+      }
+    }
+    h += '</tr>';
+  }
+  h += '</table>';
+  if (isDiff) h = '<div style="font-size:11px;color:var(--cyan);margin-bottom:6px;">Showing <b>CNG − Petrol</b> trim diff (+% = CNG leaner than petrol → add gas in CNG map; −% = richer → reduce gas).</div>' + h;
+  document.getElementById('hmContainer').innerHTML = h;
+}
+
+function renderDtcResult(r) {
+  let h = `<div style="margin-bottom:6px;"><b>${escHtml(r.profile)}</b> (${escHtml(r.action)}): <span class="${r.ok?'c-grn':'c-red'}">${escHtml(r.message)}</span></div>`;
+  if (r.dtcs && r.dtcs.length) {
+    h += '<table><tr><th>Code</th><th>Status</th><th>Description</th></tr>';
+    r.dtcs.forEach(d => {
+      h += `<tr><td><b class="c-red">${escHtml(d.code)}</b></td><td>${escHtml(d.status)}</td><td>${escHtml(d.desc)}</td></tr>`;
+    });
+    h += '</table>';
+  }
+  document.getElementById('dtcBox').innerHTML = h;
+}
+
+function renderEcuInfo(r) {
+  if (!r.ok) { document.getElementById('infoBox').innerHTML = '<span class="c-red">' + escHtml(r.message) + '</span>'; return; }
+  let h = '<table>';
+  Object.entries(r.info || {}).forEach(([k, v]) => {
+    h += `<tr><th>${escHtml(k)}</th><td><b>${escHtml(String(v))}</b></td></tr>`;
+  });
+  h += '</table>';
+  document.getElementById('infoBox').innerHTML = h;
+}
+
+function fmtSign(v) { return (v >= 0 ? '+' : '') + Number(v).toFixed(1); }
+function escHtml(s) { return String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function escJs(s) { return String(s||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'"); }
+
+init();
+</script>
+</body>
+</html>

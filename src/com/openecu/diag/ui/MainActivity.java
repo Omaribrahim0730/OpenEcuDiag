@@ -1,0 +1,285 @@
+package com.openecu.diag.ui;
+
+import android.Manifest;
+import android.app.Activity;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.IBinder;
+import android.util.Log;
+import android.webkit.ConsoleMessage;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import com.openecu.diag.profiles.BoschMe797CheryA21Profile;
+import com.openecu.diag.profiles.ProfileRegistry;
+import com.openecu.diag.service.DiagForegroundService;
+import com.openecu.diag.storage.LogRepository;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+public class MainActivity extends Activity {
+    private static final String PREFS = "openecu_prefs";
+    private WebView webView;
+    private DiagForegroundService service;
+    private boolean bound = false;
+    private LogRepository fallbackRepo;
+
+    private final ServiceConnection conn = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder binder) {
+            service = ((DiagForegroundService.LocalBinder) binder).getService();
+            bound = true;
+            syncPrefsToService();
+        }
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            bound = false;
+            service = null;
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        fallbackRepo = new LogRepository(this);
+        requestRuntimePermissions();
+
+        Intent svcIntent = new Intent(this, DiagForegroundService.class);
+        try { startService(svcIntent); } catch (Throwable ignored) {}
+        bindService(svcIntent, conn, Context.BIND_AUTO_CREATE);
+
+        webView = new WebView(this);
+        webView.setBackgroundColor(0xFF0A0E14);
+        WebSettings ws = webView.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setAllowFileAccess(true);
+        ws.setBuiltInZoomControls(false);
+        webView.setWebViewClient(new WebViewClient());
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage cm) {
+                if (cm != null && cm.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    Log.e("OpenEcuWeb", cm.message() + " @" + cm.lineNumber());
+                }
+                return super.onConsoleMessage(cm);
+            }
+        });
+        webView.addJavascriptInterface(new Bridge(), "AndroidBridge");
+        setContentView(webView);
+        webView.loadUrl("file:///android_asset/www/index.html");
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (webView != null) {
+            webView.evaluateJavascript("(function(){return window.handleAndroidBack?window.handleAndroidBack():false;})()", val -> {
+                if (!"true".equals(val)) {
+                    // Keep app alive in background if actively logging
+                    if (bound && service != null) {
+                        moveTaskToBack(true);
+                    } else {
+                        super.onBackPressed();
+                    }
+                }
+            });
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (bound) {
+            try { unbindService(conn); } catch (Throwable ignored) {}
+            bound = false;
+        }
+        super.onDestroy();
+    }
+
+    private void requestRuntimePermissions() {
+        if (Build.VERSION.SDK_INT < 23) return;
+        List<String> req = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 31) {
+            if (checkSelfPermission("android.permission.BLUETOOTH_CONNECT") != PackageManager.PERMISSION_GRANTED)
+                req.add("android.permission.BLUETOOTH_CONNECT");
+            if (checkSelfPermission("android.permission.BLUETOOTH_SCAN") != PackageManager.PERMISSION_GRANTED)
+                req.add("android.permission.BLUETOOTH_SCAN");
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED)
+                req.add("android.permission.POST_NOTIFICATIONS");
+        }
+        if (!req.isEmpty()) {
+            try { requestPermissions(req.toArray(new String[0]), 101); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void syncPrefsToService() {
+        if (!bound || service == null) return;
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        service.setConfig(
+                sp.getString("mac", "00:1D:A5:08:B7:16"),
+                sp.getString("profileId", BoschMe797CheryA21Profile.ID),
+                sp.getString("car", "Car A"),
+                sp.getString("fuel", "Petrol"),
+                sp.getString("note", "")
+        );
+        service.setTtsOptions(sp.getBoolean("ttsHud", false), sp.getBoolean("ttsKnock", true));
+    }
+
+    private LogRepository repo() {
+        return (bound && service != null) ? service.getLogRepository() : fallbackRepo;
+    }
+
+    public class Bridge {
+        @JavascriptInterface
+        public String getState() {
+            try {
+                if (bound && service != null) return service.getSnapshotJson().toString();
+                JSONObject j = new JSONObject();
+                j.put("mode", "IDLE");
+                j.put("status", "Service binding...");
+                j.put("logDir", repo().getLogDir().getAbsolutePath());
+                return j.toString();
+            } catch (Throwable t) {
+                return "{\"mode\":\"IDLE\",\"error\":\"" + esc(t.getMessage()) + "\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public String getProfiles() {
+            return ProfileRegistry.toJsonArray().toString();
+        }
+
+        @JavascriptInterface
+        public String getPairedDevices() {
+            JSONArray arr = new JSONArray();
+            try {
+                BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
+                BluetoothAdapter a = (bm != null) ? bm.getAdapter() : BluetoothAdapter.getDefaultAdapter();
+                if (a != null) {
+                    Set<BluetoothDevice> devs = a.getBondedDevices();
+                    if (devs != null) {
+                        for (BluetoothDevice d : devs) {
+                            JSONObject o = new JSONObject();
+                            o.put("name", d.getName() != null ? d.getName() : "Unknown");
+                            o.put("mac", d.getAddress());
+                            arr.put(o);
+                        }
+                    }
+                }
+            } catch (SecurityException se) {
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("name", "Grant Bluetooth permission");
+                    o.put("mac", "00:1D:A5:08:B7:16");
+                    arr.put(o);
+                } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
+            return arr.toString();
+        }
+
+        @JavascriptInterface
+        public void saveConfig(String mac, String profileId, String car, String fuel, String note) {
+            try {
+                SharedPreferences.Editor ed = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
+                if (mac != null) ed.putString("mac", mac.trim());
+                if (profileId != null) ed.putString("profileId", profileId.trim());
+                if (car != null) ed.putString("car", car.trim());
+                if (fuel != null) ed.putString("fuel", fuel.trim());
+                if (note != null) ed.putString("note", note.trim());
+                ed.apply();
+                if (bound && service != null) service.setConfig(mac, profileId, car, fuel, note);
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void setTts(boolean hudSpeak, boolean knockAlert) {
+            try {
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putBoolean("ttsHud", hudSpeak)
+                        .putBoolean("ttsKnock", knockAlert).apply();
+                if (bound && service != null) service.setTtsOptions(hudSpeak, knockAlert);
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void setMode(String modeName) {
+            try {
+                if (!bound || service == null) return;
+                syncPrefsToService();
+                DiagForegroundService.Mode m = DiagForegroundService.Mode.valueOf(modeName);
+                if (m != DiagForegroundService.Mode.IDLE) {
+                    Intent svcIntent = new Intent(MainActivity.this, DiagForegroundService.class);
+                    if (Build.VERSION.SDK_INT >= 26) startForegroundService(svcIntent);
+                    else startService(svcIntent);
+                }
+                service.startMode(m);
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void resetCylStats() {
+            try { if (bound && service != null) service.resetCylinderBalanceStats(); } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void resetLiveHeatmap() {
+            try { if (bound && service != null) service.resetLiveHeatmap(); } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void readDtcs(String profileId) {
+            try { if (bound && service != null) { syncPrefsToService(); service.triggerDtcAction(profileId, false); } } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void clearDtcs(String profileId) {
+            try { if (bound && service != null) { syncPrefsToService(); service.triggerDtcAction(profileId, true); } } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void readEcuInfo(String profileId) {
+            try { if (bound && service != null) { syncPrefsToService(); service.triggerReadEcuInfo(profileId); } } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public String listLogs(String query, String fuelFilter) {
+            try { return repo().listLogs(query, fuelFilter).toString(); } catch (Throwable t) { return "[]"; }
+        }
+
+        @JavascriptInterface
+        public String analyzeLog(String filename) {
+            try { return repo().analyzeLog(filename, 500).toString(); } catch (Throwable t) { return "{\"error\":\"" + esc(t.getMessage()) + "\"}"; }
+        }
+
+        @JavascriptInterface
+        public String renameTagLog(String filename, String newName, String car, String fuel, String note) {
+            try { return repo().renameAndTagLog(filename, newName, car, fuel, note); } catch (Throwable t) { return "Error: " + t.getMessage(); }
+        }
+
+        @JavascriptInterface
+        public boolean deleteLog(String filename) {
+            try { return repo().deleteLog(filename); } catch (Throwable t) { return false; }
+        }
+
+        private String esc(String s) {
+            return s == null ? "" : s.replace("\"", "'").replace("\n", " ");
+        }
+    }
+}
