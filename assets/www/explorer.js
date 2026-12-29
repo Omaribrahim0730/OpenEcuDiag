@@ -1,15 +1,16 @@
 /*
- * OpenECU Diag — All Parameters Explorer & Pro Multi-Channel Graph (Live + Saved Logs)
- * Decodes all 50+ Bosch ME7.9.7 parameters + all undecoded raw bytes b[0..118] on the fly.
- * Supports single-tap graph, multi-select Overlay / Stacked lanes, pinch/drag X-axis,
- * crosshair inspection, # FUEL markers, and auto-cinema full-screen Landscape mode.
+ * OpenECU Diag — All Parameters Explorer & Pro Multi-Channel Graph (v2.2)
+ * - Decodes 54 Bosch ME7.9.7 parameters + all undecoded raw bytes b[0..118]
+ * - Crisp visible H+V gridlines, plot-area clipping (zero bleed), gap breaks, stable min/max downsampling (zero X-pan glitch)
+ * - Locked nice-number Y-axis scales by default (zero Y-axis jumping on X-pan) + 1-tap Y:Lock / Y:Auto toggle
+ * - Dual real color-coded Left/Right Y-axes in Overlay + real multi-tick Y-axes in Stacked lanes
+ * - Small acquisition point markers at every ECU sample when zoomed in
  */
 (function () {
   'use strict';
 
   const TRACE_COLORS = ['#60a5fa', '#34c77b', '#e5a93c', '#e05d5d', '#a78bfa', '#38bdf8', '#f472b6', '#fb923c'];
 
-  // Bytes already covered by decoded parameters (remaining bytes 0..118 appear under "Undecoded Bytes")
   const DECODED_BYTE_SET = new Set([
     0,1,2,3,4,5,6, 19,20,21,22,23,26,
     31,32,33,34,35,36,37,38,39,40,41,
@@ -34,18 +35,39 @@
   function s16(hi, lo) { const v = (hi << 8) | lo; return v >= 32768 ? v - 65536 : v; }
   function s8(v) { return v >= 128 ? v - 256 : v; }
 
-  // Parameter catalog: each extracts value from { b: Uint8Array|null, gen: array|null }
+  // Nice human-readable axis bounds so Y-ticks are clean round numbers (never ugly 17.382)
+  function niceBounds(mn, mx, isFlag) {
+    if (isFlag) return { min: 0, max: 1, ticks: [0, 1] };
+    if (!isFinite(mn) || !isFinite(mx)) return { min: 0, max: 10, ticks: [0, 2.5, 5, 7.5, 10] };
+    if (Math.abs(mx - mn) < 1e-6) {
+      const pad = Math.abs(mn) > 10 ? Math.abs(mn) * 0.1 : 1;
+      mn -= pad; mx += pad;
+    }
+    const rawStep = (mx - mn) / 4;
+    const pow = Math.pow(10, Math.floor(Math.log10(rawStep)));
+    const frac = rawStep / pow;
+    const niceFrac = frac <= 1 ? 1 : (frac <= 2 ? 2 : (frac <= 2.5 ? 2.5 : (frac <= 5 ? 5 : 10)));
+    const step = niceFrac * pow;
+    const nMin = Math.floor(mn / step) * step;
+    const nMax = Math.ceil(mx / step) * step;
+    const ticks = [];
+    for (let v = nMin; v <= nMax + step * 0.001 && ticks.length < 12; v += step) {
+      ticks.push(Math.round(v * 10000) / 10000);
+    }
+    return { min: nMin, max: Math.max(nMin + step, nMax), ticks };
+  }
+
   const PARAMS = [
     // --- Fuel & O2 ---
-    { id:'stft',     cat:'Fuel & O2', name:'Short-Term Fuel Trim (STFT)', unit:'%', dec:1,
+    { id:'stft',     cat:'Fuel & O2', name:'Short-Term Fuel Trim (STFT)', short:'STFT', unit:'%', dec:1,
       get: r => r.b ? (r.b[79] - 128) / 1.28 : r.gen[10] },
-    { id:'ltft',     cat:'Fuel & O2', name:'Long-Term Fuel Trim (LTFT)', unit:'%', dec:1,
+    { id:'ltft',     cat:'Fuel & O2', name:'Long-Term Fuel Trim (LTFT)', short:'LTFT', unit:'%', dec:1,
       get: r => r.b ? (r.b[85] - 128) / 1.28 : r.gen[11] },
-    { id:'rka',      cat:'Fuel & O2', name:'Idle Additive Adaptation (rka)', unit:'cnt', dec:0,
+    { id:'rka',      cat:'Fuel & O2', name:'Idle Additive Adaptation (rka)', short:'rka', unit:'cnt', dec:0,
       get: r => r.b ? s16(r.b[88], r.b[89]) : r.gen[12] },
-    { id:'rka_pct',  cat:'Fuel & O2', name:'Load-Scaled rka Trim', unit:'%', dec:2,
+    { id:'rka_pct',  cat:'Fuel & O2', name:'Load-Scaled rka Trim', short:'rka %', unit:'%', dec:2,
       get: r => { const rka = r.b ? s16(r.b[88], r.b[89]) : r.gen[12]; const ld = Math.max(10, r.b ? r.b[91] : r.gen[7]); return (rka * 2.34375) / ld; } },
-    { id:'tot_trim', cat:'Fuel & O2', name:'Total Effective Trim (STFT+LTFT+rka)', unit:'%', dec:1,
+    { id:'tot_trim', cat:'Fuel & O2', name:'Total Effective Trim (STFT+LTFT+rka)', short:'Tot Trim', unit:'%', dec:1,
       get: r => {
         const st = r.b ? (r.b[79] - 128) / 1.28 : r.gen[10];
         const lt = r.b ? (r.b[85] - 128) / 1.28 : r.gen[11];
@@ -53,11 +75,11 @@
         const ld = Math.max(10, r.b ? r.b[91] : r.gen[7]);
         return st + lt + (rka * 2.34375) / ld;
       } },
-    { id:'o2_1',     cat:'Fuel & O2', name:'Upstream O2 Sensor (B1S1)', unit:'V', dec:2,
+    { id:'o2_1',     cat:'Fuel & O2', name:'Upstream O2 Sensor (B1S1)', short:'O2 B1S1', unit:'V', dec:2,
       get: r => r.b ? r.b[81] * 0.02 : r.gen[13] },
-    { id:'o2_2',     cat:'Fuel & O2', name:'Downstream O2 Sensor (B1S2)', unit:'V', dec:2,
+    { id:'o2_2',     cat:'Fuel & O2', name:'Downstream O2 Sensor (B1S2)', short:'O2 B1S2', unit:'V', dec:2,
       get: r => r.b ? r.b[82] * 0.02 : 0 },
-    { id:'inj_ms',   cat:'Fuel & O2', name:'Est. Petrol Injection Time', unit:'ms', dec:2,
+    { id:'inj_ms',   cat:'Fuel & O2', name:'Est. Petrol Injection Time', short:'Inj', unit:'ms', dec:2,
       get: r => {
         const dfco = r.b ? !!(r.b[21] & 8) : false;
         const ld = r.b ? r.b[91] : r.gen[7];
@@ -67,111 +89,110 @@
         const lt = r.b ? (r.b[85] - 128) / 1.28 : r.gen[11];
         return Math.max(o.dead, o.dead + (ld / 100) * o.full * (1 + (st + lt) / 100));
       } },
-    { id:'evap_flow',cat:'Fuel & O2', name:'EVAP Canister Purge Flow', unit:'', dec:0,
+    { id:'evap_flow',cat:'Fuel & O2', name:'EVAP Canister Purge Flow', short:'EVAP', unit:'', dec:0,
       get: r => r.b ? r.b[94] : r.gen[17] },
-    { id:'evap_duty',cat:'Fuel & O2', name:'EVAP Purge Valve Duty', unit:'', dec:0,
+    { id:'evap_duty',cat:'Fuel & O2', name:'EVAP Purge Valve Duty', short:'EVAP %', unit:'', dec:0,
       get: r => r.b ? r.b[96] : 0 },
-    { id:'evap_conc',cat:'Fuel & O2', name:'EVAP Vapor Fuel Comp (b[97])', unit:'', dec:0,
+    { id:'evap_conc',cat:'Fuel & O2', name:'EVAP Vapor Fuel Comp (b[97])', short:'EVAP Conc', unit:'', dec:0,
       get: r => r.b ? s8(r.b[97]) : 0 },
 
     // --- Air & Load ---
-    { id:'rpm',      cat:'Air & Load', name:'Engine Speed (RPM)', unit:'RPM', dec:0,
+    { id:'rpm',      cat:'Air & Load', name:'Engine Speed (RPM)', short:'RPM', unit:'RPM', dec:0,
       get: r => r.b ? ((r.b[32] << 8) | r.b[33]) / 4 : r.gen[4] },
-    { id:'idle_tgt', cat:'Air & Load', name:'Target Stationary Idle RPM', unit:'RPM', dec:0,
+    { id:'idle_tgt', cat:'Air & Load', name:'Target Stationary Idle RPM', short:'Idle Tgt', unit:'RPM', dec:0,
       get: r => r.b ? r.b[35] * 10 : 750 },
-    { id:'roll_tgt', cat:'Air & Load', name:'Active / Rolling Idle Target', unit:'RPM', dec:0,
+    { id:'roll_tgt', cat:'Air & Load', name:'Active / Rolling Idle Target', short:'Roll Tgt', unit:'RPM', dec:0,
       get: r => r.b ? r.b[34] * 10 : 750 },
-    { id:'map',      cat:'Air & Load', name:'Intake Manifold Pressure (MAP)', unit:'kPa', dec:0,
+    { id:'map',      cat:'Air & Load', name:'Intake Manifold Pressure (MAP)', short:'MAP', unit:'kPa', dec:0,
       get: r => r.b ? r.b[52] : r.gen[5] },
-    { id:'maf',      cat:'Air & Load', name:'Calculated Air Mass Flow (MAF)', unit:'kg/h', dec:1,
+    { id:'maf',      cat:'Air & Load', name:'Calculated Air Mass Flow (MAF)', short:'MAF', unit:'kg/h', dec:1,
       get: r => r.b ? ((r.b[46] << 8) | r.b[47]) / 10 : r.gen[6] },
-    { id:'load',     cat:'Air & Load', name:'Relative Engine Load (rl)', unit:'%', dec:0,
+    { id:'load',     cat:'Air & Load', name:'Relative Engine Load (rl)', short:'Load', unit:'%', dec:0,
       get: r => r.b ? r.b[91] : r.gen[7] },
-    { id:'trq_64',   cat:'Air & Load', name:'Indicated Torque / Charge (b[64])', unit:'', dec:0,
+    { id:'trq_64',   cat:'Air & Load', name:'Indicated Torque / Charge (b[64])', short:'b[64]', unit:'', dec:0,
       get: r => r.b ? r.b[64] : 0 },
-    { id:'vss',      cat:'Air & Load', name:'Vehicle Speed (VSS)', unit:'km/h', dec:0,
+    { id:'vss',      cat:'Air & Load', name:'Vehicle Speed (VSS)', short:'VSS', unit:'km/h', dec:0,
       get: r => r.b ? r.b[36] : r.gen[16] },
-    { id:'accel',    cat:'Air & Load', name:'Vehicle Acceleration (b[37])', unit:'', dec:0,
+    { id:'accel',    cat:'Air & Load', name:'Vehicle Acceleration (b[37])', short:'Accel', unit:'', dec:0,
       get: r => r.b ? s8(r.b[37]) : 0 },
 
     // --- Ignition & Knock ---
-    { id:'ign',      cat:'Ignition & Knock', name:'Ignition Timing Advance', unit:'°', dec:1,
+    { id:'ign',      cat:'Ignition & Knock', name:'Ignition Timing Advance', short:'IGN', unit:'°', dec:1,
       get: r => r.b ? (r.b[66] - 128) * 0.5 : r.gen[14] },
-    { id:'kr1',      cat:'Ignition & Knock', name:'Knock Retard — Cylinder 1', unit:'°', dec:2,
+    { id:'kr1',      cat:'Ignition & Knock', name:'Knock Retard — Cylinder 1', short:'KR1', unit:'°', dec:2,
       get: r => r.b ? r.b[73] * 0.75 : r.gen[18] },
-    { id:'kr2',      cat:'Ignition & Knock', name:'Knock Retard — Cylinder 2', unit:'°', dec:2,
+    { id:'kr2',      cat:'Ignition & Knock', name:'Knock Retard — Cylinder 2', short:'KR2', unit:'°', dec:2,
       get: r => r.b ? r.b[74] * 0.75 : r.gen[19] },
-    { id:'kr3',      cat:'Ignition & Knock', name:'Knock Retard — Cylinder 3', unit:'°', dec:2,
+    { id:'kr3',      cat:'Ignition & Knock', name:'Knock Retard — Cylinder 3', short:'KR3', unit:'°', dec:2,
       get: r => r.b ? r.b[75] * 0.75 : r.gen[20] },
-    { id:'kr4',      cat:'Ignition & Knock', name:'Knock Retard — Cylinder 4', unit:'°', dec:2,
+    { id:'kr4',      cat:'Ignition & Knock', name:'Knock Retard — Cylinder 4', short:'KR4', unit:'°', dec:2,
       get: r => r.b ? r.b[76] * 0.75 : r.gen[21] },
-    { id:'kn_a',     cat:'Ignition & Knock', name:'Knock Noise Reference A', unit:'', dec:0,
+    { id:'kn_a',     cat:'Ignition & Knock', name:'Knock Noise Reference A', short:'KN Ref A', unit:'', dec:0,
       get: r => r.b ? ((r.b[69] << 8) | r.b[70]) : 0 },
-    { id:'kn_b',     cat:'Ignition & Knock', name:'Knock Noise Reference B', unit:'', dec:0,
+    { id:'kn_b',     cat:'Ignition & Knock', name:'Knock Noise Reference B', short:'KN Ref B', unit:'', dec:0,
       get: r => r.b ? ((r.b[71] << 8) | r.b[72]) : 0 },
 
     // --- Throttle & Pedal ---
-    { id:'app',      cat:'Throttle & Pedal', name:'Accelerator Pedal (APP)', unit:'%', dec:1,
+    { id:'app',      cat:'Throttle & Pedal', name:'Accelerator Pedal (APP)', short:'APP', unit:'%', dec:1,
       get: r => r.b ? r.b[55] / 2.55 : 0 },
-    { id:'app1_v',   cat:'Throttle & Pedal', name:'Pedal Sensor 1 Voltage', unit:'V', dec:2,
+    { id:'app1_v',   cat:'Throttle & Pedal', name:'Pedal Sensor 1 Voltage', short:'APP1', unit:'V', dec:2,
       get: r => r.b ? r.b[53] * (5 / 256) : 0 },
-    { id:'app2_v',   cat:'Throttle & Pedal', name:'Pedal Sensor 2 Voltage', unit:'V', dec:2,
+    { id:'app2_v',   cat:'Throttle & Pedal', name:'Pedal Sensor 2 Voltage', short:'APP2', unit:'V', dec:2,
       get: r => r.b ? r.b[54] * (5 / 256) : 0 },
-    { id:'tps',      cat:'Throttle & Pedal', name:'Actual Throttle Position (TPS)', unit:'%', dec:1,
+    { id:'tps',      cat:'Throttle & Pedal', name:'Actual Throttle Position (TPS)', short:'TPS', unit:'%', dec:1,
       get: r => r.b ? r.b[59] / 2.55 : r.gen[15] },
-    { id:'tps_tgt',  cat:'Throttle & Pedal', name:'Target Throttle Position', unit:'%', dec:1,
+    { id:'tps_tgt',  cat:'Throttle & Pedal', name:'Target Throttle Position', short:'TPS Tgt', unit:'%', dec:1,
       get: r => r.b ? r.b[58] / 2.55 : 0 },
-    { id:'tps1_v',   cat:'Throttle & Pedal', name:'Throttle Sensor 1 Voltage', unit:'V', dec:2,
+    { id:'tps1_v',   cat:'Throttle & Pedal', name:'Throttle Sensor 1 Voltage', short:'TPS1', unit:'V', dec:2,
       get: r => r.b ? r.b[56] * (5 / 256) : 0 },
-    { id:'tps2_v',   cat:'Throttle & Pedal', name:'Throttle Sensor 2 Voltage', unit:'V', dec:2,
+    { id:'tps2_v',   cat:'Throttle & Pedal', name:'Throttle Sensor 2 Voltage', short:'TPS2', unit:'V', dec:2,
       get: r => r.b ? r.b[57] * (5 / 256) : 0 },
-    { id:'etc_pwm',  cat:'Throttle & Pedal', name:'ETC Throttle Actuator PWM', unit:'', dec:0,
+    { id:'etc_pwm',  cat:'Throttle & Pedal', name:'ETC Throttle Actuator PWM', short:'ETC PWM', unit:'', dec:0,
       get: r => r.b ? r.b[60] : 0 },
-    { id:'tba_flg',  cat:'Throttle & Pedal', name:'ETC / Idle Adaptation Flags', unit:'', dec:0,
+    { id:'tba_flg',  cat:'Throttle & Pedal', name:'ETC / Idle Adaptation Flags', short:'TBA Flg', unit:'', dec:0,
       get: r => r.b ? r.b[61] : 0 },
 
     // --- Temps & System ---
-    { id:'ect',      cat:'Temps & System', name:'Engine Coolant Temp (ECT)', unit:'°C', dec:0,
+    { id:'ect',      cat:'Temps & System', name:'Engine Coolant Temp (ECT)', short:'ECT', unit:'°C', dec:0,
       get: r => r.b ? r.b[39] - 40 : r.gen[8] },
-    { id:'ect_v',    cat:'Temps & System', name:'ECT Sensor Raw Voltage', unit:'V', dec:2,
+    { id:'ect_v',    cat:'Temps & System', name:'ECT Sensor Raw Voltage', short:'ECT V', unit:'V', dec:2,
       get: r => r.b ? r.b[38] * (5 / 256) : 0 },
-    { id:'iat',      cat:'Temps & System', name:'Intake Air Temp (IAT)', unit:'°C', dec:0,
+    { id:'iat',      cat:'Temps & System', name:'Intake Air Temp (IAT)', short:'IAT', unit:'°C', dec:0,
       get: r => r.b ? r.b[41] - 40 : r.gen[9] },
-    { id:'iat_v',    cat:'Temps & System', name:'IAT Sensor Raw Voltage', unit:'V', dec:2,
+    { id:'iat_v',    cat:'Temps & System', name:'IAT Sensor Raw Voltage', short:'IAT V', unit:'V', dec:2,
       get: r => r.b ? r.b[40] * (5 / 256) : 0 },
-    { id:'chg_t',    cat:'Temps & System', name:'Modeled Charge Temp (b[90])', unit:'°C', dec:1,
+    { id:'chg_t',    cat:'Temps & System', name:'Modeled Charge Temp (b[90])', short:'Chg T', unit:'°C', dec:1,
       get: r => r.b ? r.b[90] * 0.75 - 48 : 0 },
-    { id:'batt',     cat:'Temps & System', name:'Battery Voltage', unit:'V', dec:2,
+    { id:'batt',     cat:'Temps & System', name:'Battery Voltage', short:'Batt', unit:'V', dec:2,
       get: r => r.b ? r.b[31] * 0.068 : 0 },
-    { id:'odo',      cat:'Temps & System', name:'ECU Internal Odometer', unit:'km', dec:0,
+    { id:'odo',      cat:'Temps & System', name:'ECU Internal Odometer', short:'Odo', unit:'km', dec:0,
       get: r => r.b ? ((r.b[99] << 16) | (r.b[100] << 8) | r.b[101]) : 0 },
-    { id:'run_hrs',  cat:'Temps & System', name:'ECU Engine Run Time', unit:'hrs', dec:1,
+    { id:'run_hrs',  cat:'Temps & System', name:'ECU Engine Run Time', short:'Hours', unit:'hrs', dec:1,
       get: r => r.b ? (((r.b[103] << 16) | (r.b[104] << 8) | r.b[105]) / 60) : 0 },
-    { id:'dtc_cnt',  cat:'Temps & System', name:'Stored DTC Count', unit:'', dec:0,
+    { id:'dtc_cnt',  cat:'Temps & System', name:'Stored DTC Count', short:'DTCs', unit:'', dec:0,
       get: r => r.b ? r.b[0] : 0 },
 
     // --- Status Flags ---
-    { id:'f_fan',    cat:'Status Flags', name:'Radiator Cooling Fan', unit:'', dec:0, flag:true,
+    { id:'f_fan',    cat:'Status Flags', name:'Radiator Cooling Fan', short:'Fan', unit:'', dec:0, flag:true,
       get: r => r.b ? (r.b[19] & 1) : (r.gen[23] || 0) },
-    { id:'f_gear',   cat:'Status Flags', name:'Clutch Released / In-Gear', unit:'', dec:0, flag:true,
+    { id:'f_gear',   cat:'Status Flags', name:'Clutch Released / In-Gear', short:'In-Gear', unit:'', dec:0, flag:true,
       get: r => r.b ? ((r.b[20] & 0x80) ? 1 : 0) : 0 },
-    { id:'f_idle',   cat:'Status Flags', name:'Idle Switch (Closed Throttle)', unit:'', dec:0, flag:true,
+    { id:'f_idle',   cat:'Status Flags', name:'Idle Switch (Closed Throttle)', short:'Idle Sw', unit:'', dec:0, flag:true,
       get: r => r.b ? (r.b[21] & 1) : 0 },
-    { id:'f_dfco',   cat:'Status Flags', name:'DFCO Overrun Fuel Cut', unit:'', dec:0, flag:true,
+    { id:'f_dfco',   cat:'Status Flags', name:'DFCO Overrun Fuel Cut', short:'DFCO', unit:'', dec:0, flag:true,
       get: r => r.b ? ((r.b[21] & 8) ? 1 : 0) : 0 },
-    { id:'f_tipin',  cat:'Status Flags', name:'Tip-In Accel Enrichment', unit:'', dec:0, flag:true,
+    { id:'f_tipin',  cat:'Status Flags', name:'Tip-In Accel Enrichment', short:'Tip-In', unit:'', dec:0, flag:true,
       get: r => r.b ? ((r.b[21] & 16) ? 1 : 0) : 0 },
-    { id:'f_cl',     cat:'Status Flags', name:'Closed-Loop Lambda Control', unit:'', dec:0, flag:true,
+    { id:'f_cl',     cat:'Status Flags', name:'Closed-Loop Lambda Control', short:'CL', unit:'', dec:0, flag:true,
       get: r => r.b ? (r.b[22] & 1) : (r.gen[22] || 0) },
-    { id:'f_wot',    cat:'Status Flags', name:'WOT Full-Load Enrichment', unit:'', dec:0, flag:true,
+    { id:'f_wot',    cat:'Status Flags', name:'WOT Full-Load Enrichment', short:'WOT', unit:'', dec:0, flag:true,
       get: r => r.b ? ((r.b[22] & 16) ? 1 : 0) : 0 },
-    { id:'f_armd',   cat:'Status Flags', name:'Torque Damping Flags (b[23])', unit:'', dec:0,
+    { id:'f_armd',   cat:'Status Flags', name:'Torque Damping Flags (b[23])', short:'ARMD', unit:'', dec:0,
       get: r => r.b ? r.b[23] : 0 },
-    { id:'f_stop',   cat:'Status Flags', name:'Engine Stopped (KOEO)', unit:'', dec:0, flag:true,
+    { id:'f_stop',   cat:'Status Flags', name:'Engine Stopped (KOEO)', short:'KOEO', unit:'', dec:0, flag:true,
       get: r => r.b ? (r.b[26] & 1) : 0 }
   ];
 
-  // Dynamically generate raw undecoded byte definitions b[0..118]
   const RAW_PARAMS = [];
   for (let i = 0; i < 119; i++) {
     if (DECODED_BYTE_SET.has(i)) continue;
@@ -180,6 +201,7 @@
       id: 'raw_' + idx,
       cat: 'Undecoded Raw Bytes',
       name: 'Raw Byte b[' + idx + ']',
+      short: 'b[' + idx + ']',
       unit: '',
       dec: 0,
       rawIdx: idx,
@@ -191,30 +213,32 @@
   RAW_PARAMS.forEach(p => { ALL_PARAM_MAP[p.id] = p; });
 
   const PRESETS = [
-    { name: 'Fuel & O2',      ids: ['stft', 'o2_1', 'evap_flow', 'load'] },
-    { name: 'Knock & Pull',   ids: ['rpm', 'map', 'kr3', 'kr4', 'ign'] },
-    { name: 'Throttle & Idle',ids: ['rpm', 'tps', 'app', 'map'] },
-    { name: 'Cooling',        ids: ['ect', 'iat', 'f_fan', 'rpm'] }
+    { name: 'Fuel & O2',       ids: ['stft', 'o2_1', 'evap_flow', 'load'] },
+    { name: 'Knock & Pull',    ids: ['rpm', 'map', 'kr3', 'kr4', 'ign'] },
+    { name: 'Throttle & Idle', ids: ['rpm', 'tps', 'app', 'map'] },
+    { name: 'Cooling',         ids: ['ect', 'iat', 'f_fan', 'rpm'] }
   ];
 
-  // Explorer State
   const st = {
     open: false,
-    view: 'LIST',        // 'LIST' | 'GRAPH'
-    source: 'LIVE',      // 'LIVE' | 'LOG'
+    view: 'LIST',
+    source: 'LIVE',
     logName: '',
-    rows: [],            // { seq, ts, fuel, b: Uint8Array|null, gen: array|null }
+    rows: [],
+    globalBounds: {},    // cached niceBounds per param id across entire dataset (prevents Y-axis jumping!)
+    yLocked: true,       // true = stable global Y scale; false = auto-fit visible X window
+    showDots: true,      // show acquisition dots when sample spacing >= 5px
     liveEpoch: 0,
     liveLastSeq: 0,
-    selected: new Set(), // checked ids in List view
-    plotted: ['stft'],   // active channel ids in Graph view
-    graphMode: 'OVERLAY',// 'OVERLAY' | 'STACKED'
+    selected: new Set(),
+    plotted: ['stft'],
+    graphMode: 'STACKED',
     showConstRaw: false,
     paused: false,
-    winSec: 60,          // 0 = ALL
+    winSec: 60,
     viewEndTs: 0,
     cursorSeq: null,
-    geom: { padL: 48, padR: 16, padT: 14, padB: 22, tStart: 0, tEnd: 1 },
+    geom: { padL: 52, padR: 16, padT: 16, padB: 24, tStart: 0, tEnd: 1 },
     pickerOpen: false,
     lastRenderListMs: 0
   };
@@ -228,22 +252,56 @@
     if (p.rawIdx != null) return `${num} (0x${(v & 0xFF).toString(16).toUpperCase().padStart(2, '0')})`;
     return p.unit ? `${num} ${p.unit}` : num;
   }
+  function fmtTick(p, v) {
+    if (p.flag) return v >= 0.5 ? 'ON' : 'OFF';
+    if (Math.abs(v) >= 1000 && p.dec === 0) return (v / 1000).toFixed(v % 1000 === 0 ? 0 : 1) + 'k';
+    return Number(v).toFixed(Math.min(2, p.dec));
+  }
+
+  function getGlobalBounds(p) {
+    if (st.globalBounds[p.id]) return st.globalBounds[p.id];
+    let mn = Infinity, mx = -Infinity;
+    for (let i = 0; i < st.rows.length; i++) {
+      const v = p.get(st.rows[i]);
+      if (v < mn) mn = v;
+      if (v > mx) mx = v;
+    }
+    const b = niceBounds(mn, mx, p.flag);
+    st.globalBounds[p.id] = b;
+    return b;
+  }
 
   function parseCompactRows(arr, appendLive) {
+    let added = false;
     for (let i = 0; i < arr.length; i++) {
       const a = arr[i];
       if (appendLive && a[0] <= st.liveLastSeq) continue;
       if (appendLive) st.liveLastSeq = a[0];
       const hex = a[3] || '';
-      st.rows.push({
+      const row = {
         seq: a[0],
         ts: a[1],
         fuel: a[2] === 1 ? 'CNG' : 'Petrol',
         b: hex.length >= 212 ? hexToBytes(hex) : null,
         gen: hex.length >= 212 ? null : a
-      });
+      };
+      st.rows.push(row);
+      added = true;
+      // Only expand globalBounds monotonically in Live mode (never shrinks/jumps while panning!)
+      if (appendLive) {
+        Object.keys(st.globalBounds).forEach(pid => {
+          const p = ALL_PARAM_MAP[pid];
+          if (!p || p.flag) return;
+          const v = p.get(row);
+          const gb = st.globalBounds[pid];
+          if (v < gb.min || v > gb.max) {
+            st.globalBounds[pid] = niceBounds(Math.min(gb.min, v), Math.max(gb.max, v), false);
+          }
+        });
+      }
     }
     if (appendLive && st.rows.length > 6000) st.rows.splice(0, st.rows.length - 6000);
+    return added;
   }
 
   function syncLiveData() {
@@ -254,6 +312,7 @@
       if (h.epoch !== st.liveEpoch) {
         st.liveEpoch = h.epoch;
         st.rows = [];
+        st.globalBounds = {};
         st.liveLastSeq = 0;
         const full = JSON.parse(B.getLiveTelemetry(0));
         parseCompactRows(full.frames || [], true);
@@ -264,7 +323,7 @@
       if (st.view === 'LIST') {
         const now = Date.now();
         if (now - st.lastRenderListMs > 450) { st.lastRenderListMs = now; renderParamValuesOnly(); }
-      } else {
+      } else if (!st.paused) {
         drawGraph();
       }
     } catch (e) {}
@@ -290,30 +349,15 @@
   }
 
   function openLive() {
-    st.open = true;
-    st.source = 'LIVE';
-    st.logName = '';
-    st.view = 'LIST';
-    st.paused = false;
-    st.winSec = 60;
-    st.cursorSeq = null;
-    st.liveEpoch = -1;
-    st.liveLastSeq = 0;
-    st.rows = [];
-    showOverlay();
-    syncLiveData();
-    renderListFull();
+    st.open = true; st.source = 'LIVE'; st.logName = ''; st.view = 'LIST';
+    st.paused = false; st.winSec = 60; st.cursorSeq = null;
+    st.liveEpoch = -1; st.liveLastSeq = 0; st.rows = []; st.globalBounds = {};
+    showOverlay(); syncLiveData(); renderListFull();
   }
 
   function openLog(filename) {
-    st.open = true;
-    st.source = 'LOG';
-    st.logName = filename;
-    st.view = 'LIST';
-    st.paused = true;
-    st.winSec = 0; // ALL by default for saved logs
-    st.cursorSeq = null;
-    st.rows = [];
+    st.open = true; st.source = 'LOG'; st.logName = filename; st.view = 'LIST';
+    st.paused = true; st.winSec = 0; st.cursorSeq = null; st.rows = []; st.globalBounds = {};
     showOverlay();
     document.getElementById('pxTitle').textContent = filename;
     document.getElementById('pxListBody').innerHTML = '<div class="sub" style="padding:20px;text-align:center;">Loading 119-byte log frames...</div>';
@@ -326,7 +370,7 @@
         }
         parseCompactRows(res.frames || [], false);
         if (st.rows.length) st.viewEndTs = st.rows[st.rows.length - 1].ts;
-        document.getElementById('pxMeta').textContent = `${st.rows.length} / ${res.total} frames loaded` + (res.step > 1 ? ` (1:${res.step})` : ' (full 1:1)');
+        document.getElementById('pxMeta').textContent = `${st.rows.length} / ${res.total} frames` + (res.step > 1 ? ` (1:${res.step})` : ' (full 1:1)');
         renderListFull();
       } catch (e) {
         document.getElementById('pxListBody').innerHTML = `<div class="c-red" style="padding:14px;">Load error: ${escH(String(e))}</div>`;
@@ -336,21 +380,18 @@
 
   function showOverlay() {
     const ov = document.getElementById('paramExplorer');
-    ov.classList.add('open');
-    ov.classList.remove('graph-open');
+    ov.classList.add('open'); ov.classList.remove('graph-open');
     document.getElementById('pxListView').style.display = 'block';
     document.getElementById('pxGraphView').style.display = 'none';
     document.getElementById('pxTitle').textContent = (st.source === 'LIVE') ? 'All Parameters (Live)' : st.logName;
     document.getElementById('pxMeta').textContent = (st.source === 'LIVE') ? 'Live 119-byte stream' : 'Saved log';
-    updatePeekBanner();
-    buildPresetBar();
+    updatePeekBanner(); buildPresetBar();
   }
 
   function closeExplorer() {
     st.open = false;
     const ov = document.getElementById('paramExplorer');
-    ov.classList.remove('open');
-    ov.classList.remove('graph-open');
+    ov.classList.remove('open'); ov.classList.remove('graph-open');
     document.body.classList.remove('cinema-land');
   }
 
@@ -384,12 +425,10 @@
     let mn = Infinity, mx = -Infinity;
     for (let i = 0; i < st.rows.length; i += step) {
       const v = p.get(st.rows[i]);
-      if (v < mn) mn = v;
-      if (v > mx) mx = v;
+      if (v < mn) mn = v; if (v > mx) mx = v;
     }
     const last = p.get(st.rows[st.rows.length - 1]);
-    if (last < mn) mn = last;
-    if (last > mx) mx = last;
+    if (last < mn) mn = last; if (last > mx) mx = last;
     return { latest: last, min: mn, max: mx, varies: (mx - mn) > 1e-6 };
   }
 
@@ -416,15 +455,13 @@
         html += `<div class="px-row ${chk?'sel':''}">
           <div class="px-chk ${chk?'on':''}" onclick="event.stopPropagation();window.ParamExplorer.toggleSel('${p.id}')">${chk?'✓':''}</div>
           <div class="px-main" onclick="window.ParamExplorer.openGraphSingle('${p.id}')">
-            <div class="px-name">${escH(p.name)}</div>
-            ${rng}
+            <div class="px-name">${escH(p.name)}</div>${rng}
           </div>
           <div id="pxv-${p.id}" class="px-val" onclick="window.ParamExplorer.openGraphSingle('${p.id}')">${fmtVal(p, s.latest)}</div>
         </div>`;
       });
     });
 
-    // Undecoded Raw Bytes at the bottom (active/changing first, constant 00/FF behind toggle)
     if (hasRaw) {
       const activeRaw = [], constRaw = [];
       RAW_PARAMS.forEach(p => {
@@ -439,17 +476,13 @@
           ${constRaw.length ? `<button class="btn sm" style="padding:3px 7px;font-size:10.5px;" onclick="window.ParamExplorer.toggleConstRaw()">${st.showConstRaw ? 'Hide' : 'Show'} ${constRaw.length} constant</button>` : ''}
         </div>`;
         const showList = st.showConstRaw ? activeRaw.concat(constRaw) : activeRaw;
-        if (!showList.length) {
-          html += `<div class="sub" style="padding:8px 4px;">No varying undecoded bytes in this capture. Tap "Show ${constRaw.length} constant" to inspect all bytes.</div>`;
-        }
         showList.forEach(([p, s]) => {
           const chk = st.selected.has(p.id);
           const rng = (s.min != null && st.rows.length > 1) ? `<div class="px-rng">dec ${s.min}..${s.max}</div>` : '';
           html += `<div class="px-row ${chk?'sel':''}">
             <div class="px-chk ${chk?'on':''}" onclick="event.stopPropagation();window.ParamExplorer.toggleSel('${p.id}')">${chk?'✓':''}</div>
             <div class="px-main" onclick="window.ParamExplorer.openGraphSingle('${p.id}')">
-              <div class="px-name">${escH(p.name)}</div>
-              ${rng}
+              <div class="px-name">${escH(p.name)}</div>${rng}
             </div>
             <div id="pxv-${p.id}" class="px-val" onclick="window.ParamExplorer.openGraphSingle('${p.id}')">${fmtVal(p, s.latest)}</div>
           </div>`;
@@ -497,14 +530,12 @@
     if (!st.plotted.length) st.plotted = ['rpm'];
     st.view = 'GRAPH';
     st.cursorSeq = null;
-    st.graphMode = (st.plotted.length > 1) ? st.graphMode : 'OVERLAY';
+    // Smart default: Overlay for 1-2 channels (uses crisp real Left/Right Y-axes), Stacked for 3+ channels!
+    st.graphMode = (st.plotted.length <= 2) ? 'OVERLAY' : 'STACKED';
     if (st.source === 'LOG' && st.rows.length) {
-      st.paused = true;
-      st.winSec = 0;
-      st.viewEndTs = st.rows[st.rows.length - 1].ts;
+      st.paused = true; st.winSec = 0; st.viewEndTs = st.rows[st.rows.length - 1].ts;
     } else {
-      st.paused = false;
-      st.winSec = 60;
+      st.paused = false; st.winSec = 60;
     }
     document.getElementById('pxListView').style.display = 'none';
     document.getElementById('pxGraphView').style.display = 'flex';
@@ -512,6 +543,7 @@
     document.body.classList.add('cinema-land');
     document.getElementById('pxCursor').style.display = 'none';
     updateGraphModeBtns();
+    updateYLockBtn();
     updateGraphWinBtns();
     updateGraphPauseUi();
     renderGraphLegend();
@@ -521,6 +553,12 @@
   function updateGraphModeBtns() {
     document.getElementById('pxModeOvl').className = (st.graphMode === 'OVERLAY' ? 'active' : '');
     document.getElementById('pxModeStk').className = (st.graphMode === 'STACKED' ? 'active' : '');
+  }
+  function updateYLockBtn() {
+    const b = document.getElementById('pxYLockBtn');
+    if (!b) return;
+    b.textContent = st.yLocked ? 'Y: Lock' : 'Y: Auto';
+    b.className = 'btn sm ' + (st.yLocked ? 'accent-tint' : '');
   }
   function updateGraphWinBtns() {
     const m = { 10:'pxw10', 30:'pxw30', 60:'pxw60', 300:'pxw300', 0:'pxwAll' };
@@ -545,7 +583,7 @@
     if (lb) lb.style.display = st.paused ? 'inline-flex' : 'none';
   }
 
-  function renderGraphLegend(viewRows) {
+  function renderGraphLegend() {
     const el = document.getElementById('pxGraphLegend');
     if (!el) return;
     const refRow = (st.cursorSeq != null)
@@ -555,9 +593,12 @@
       const p = ALL_PARAM_MAP[id];
       const col = TRACE_COLORS[idx % TRACE_COLORS.length];
       const val = refRow ? fmtVal(p, p.get(refRow)) : '--';
+      const gb = st.rows.length ? getGlobalBounds(p) : null;
+      const rng = (gb && !p.flag && st.graphMode === 'OVERLAY' && st.plotted.length > 2)
+        ? ` <span style="font-size:10px;opacity:.65;">[${fmtTick(p, gb.min)}..${fmtTick(p, gb.max)}]</span>` : '';
       return `<span class="pill" style="border-color:${col}66;background:${col}18;color:var(--txt);cursor:pointer;" onclick="window.ParamExplorer.removePlotted('${id}')">` +
         `<span style="width:7px;height:7px;border-radius:50%;background:${col};"></span>` +
-        `<span>${escH(p.name.split(' (')[0])}</span> <b style="color:${col}">${escH(val)}</b>` +
+        `<span>${escH(p.short || p.name.split(' (')[0])}</span> <b style="color:${col}">${escH(val)}</b>${rng}` +
         (st.plotted.length > 1 ? ' <span style="opacity:.6;">×</span>' : '') + `</span>`;
     }).join('');
   }
@@ -621,7 +662,7 @@
       e.preventDefault();
       if (e.touches.length === 1 && dragActive) {
         const dx = e.touches[0].clientX - dragStartX;
-        if (Math.abs(dx) > 6) dragMoved = true;
+        if (Math.abs(dx) > 5) dragMoved = true;
         const rect = c.getBoundingClientRect();
         const dt = -(dx / Math.max(1, rect.width)) * dragSpanMs;
         st.paused = true;
@@ -652,12 +693,99 @@
     const items = st.plotted.map((id, idx) => {
       const p = ALL_PARAM_MAP[id];
       const col = TRACE_COLORS[idx % TRACE_COLORS.length];
-      return `<span style="color:${col}"><b>${escH(p.name.split(' (')[0])}:</b> ${escH(fmtVal(p, p.get(row)))}</span>`;
+      return `<span style="color:${col}"><b>${escH(p.short || p.name.split(' (')[0])}:</b> ${escH(fmtVal(p, p.get(row)))}</span>`;
     }).join(' &nbsp;·&nbsp; ');
     box.style.display = 'block';
     box.innerHTML = `<div class="row-between"><span><b>${tStr}</b> · <span class="${row.fuel==='CNG'?'c-grn':'c-amb'}">${row.fuel}</span></span>` +
       `<span style="cursor:pointer;color:var(--mut);" onclick="window.ParamExplorer.clearCursor()">Close</span></div><div style="margin-top:2px;">${items}</div>`;
     renderGraphLegend();
+  }
+
+  // Binary search first index with ts >= target
+  function lowerBound(rows, targetTs) {
+    let lo = 0, hi = rows.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rows[mid].ts < targetTs) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+  }
+
+  // Draw one trace with plot clipping, gap breaking (>5s), zero-jitter min/max bucketing, and acquisition point dots
+  function drawTrace(ctx, rows, i0, i1, p, col, xOf, yOf, pW, dpr) {
+    const count = i1 - i0;
+    if (count < 1) return;
+    const avgPxSpacing = pW / Math.max(1, count);
+
+    ctx.strokeStyle = col;
+    ctx.lineWidth = Math.max(1.5, 1.7 * dpr * 0.8);
+    ctx.beginPath();
+
+    if (count <= pW * 1.4) {
+      // Exact 1:1 raw points — ZERO downsampling jitter!
+      let prevTs = -1;
+      for (let i = i0; i < i1; i++) {
+        const r = rows[i];
+        const x = xOf(r.ts), y = yOf(p.get(r));
+        if (i === i0 || (prevTs > 0 && r.ts - prevTs > 5000)) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+        prevTs = r.ts;
+      }
+      ctx.stroke();
+
+      // Draw crisp small acquisition points when spacing is clear (>= 5.5 CSS px)
+      if (st.showDots && avgPxSpacing >= 5.5 * dpr) {
+        const rad = Math.min(3.2 * dpr, Math.max(1.8 * dpr, avgPxSpacing * 0.14));
+        ctx.fillStyle = col;
+        ctx.strokeStyle = '#0d1118';
+        ctx.lineWidth = Math.max(0.8, 0.9 * dpr);
+        for (let i = i0; i < i1; i++) {
+          const r = rows[i];
+          const x = xOf(r.ts), y = yOf(p.get(r));
+          ctx.beginPath();
+          ctx.arc(x, y, rad, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+    } else {
+      // Pixel-column min/max envelope: rock-steady during X-pan, never drops a spike!
+      const buckets = Math.max(120, Math.floor(pW / Math.max(1, dpr * 0.75)));
+      const t0 = st.geom.tStart, t1 = st.geom.tEnd;
+      const dt = Math.max(1, t1 - t0);
+      let started = false, prevB = -2;
+      let curB = -1, bFirst = 0, bLast = 0, bMin = 0, bMax = 0, bX = 0;
+
+      function flushBucket() {
+        if (curB < 0) return;
+        const yF = yOf(bFirst), yMn = yOf(bMin), yMx = yOf(bMax), yL = yOf(bLast);
+        if (!started || curB - prevB > 4) ctx.moveTo(bX, yF);
+        else ctx.lineTo(bX, yF);
+        if (bMax !== bMin) {
+          ctx.lineTo(bX, yMn);
+          ctx.lineTo(bX, yMx);
+        }
+        ctx.lineTo(bX, yL);
+        started = true; prevB = curB;
+      }
+
+      for (let i = i0; i < i1; i++) {
+        const r = rows[i];
+        const b = Math.floor(((r.ts - t0) / dt) * buckets);
+        const v = p.get(r);
+        if (b !== curB) {
+          flushBucket();
+          curB = b; bFirst = v; bLast = v; bMin = v; bMax = v;
+          bX = st.geom.padL + ((b + 0.5) / buckets) * pW;
+        } else {
+          if (v < bMin) bMin = v;
+          if (v > bMax) bMax = v;
+          bLast = v;
+        }
+      }
+      flushBucket();
+      ctx.stroke();
+    }
   }
 
   function drawGraph() {
@@ -673,7 +801,14 @@
     ctx.fillStyle = '#0d1118';
     ctx.fillRect(0, 0, W, H);
 
-    const padL = Math.round(48 * dpr), padR = Math.round(14 * dpr), padT = Math.round(12 * dpr), padB = Math.round(22 * dpr);
+    const chs = st.plotted.map(id => ALL_PARAM_MAP[id]).filter(Boolean);
+    const stacked = (st.graphMode === 'STACKED' && chs.length > 1);
+    const dualOverlay = (!stacked && chs.length >= 2);
+
+    const padL = Math.round(52 * dpr);
+    const padR = Math.round((dualOverlay ? 50 : 14) * dpr);
+    const padT = Math.round(20 * dpr);
+    const padB = Math.round(24 * dpr);
     const pW = W - padL - padR, pH = H - padT - padB;
     const fPx = Math.round(10 * dpr);
 
@@ -697,136 +832,195 @@
     const fTime = ts => new Date(ts).toTimeString().split(' ')[0];
     document.getElementById('pxRangeTxt').textContent = `${fTime(tStart)}–${fTime(tEnd)}`;
 
-    // Slice visible window
-    const view = [];
-    for (let i = 0; i < st.rows.length; i++) {
-      const r = st.rows[i];
-      if (r.ts >= tStart - 1500 && r.ts <= tEnd + 1500) view.push(r);
-    }
-    if (view.length < 2) return;
+    // Binary search visible slice with 1 neighbor on each side for clean edge continuity
+    const i0 = Math.max(0, lowerBound(st.rows, tStart) - 1);
+    const i1 = Math.min(st.rows.length, lowerBound(st.rows, tEnd) + 2);
+    if (i1 - i0 < 2) return;
 
     const xOf = ts => padL + ((ts - st.geom.tStart) / (st.geom.tEnd - st.geom.tStart)) * pW;
-    const step = Math.max(1, Math.floor(view.length / Math.max(140, pW)));
 
-    // Draw subtle vertical markers where mid-drive fuel switched (Petrol <-> CNG)
-    for (let i = 1; i < view.length; i++) {
-      if (view[i].fuel !== view[i - 1].fuel) {
-        const fx = xOf(view[i].ts);
-        ctx.save();
-        ctx.strokeStyle = view[i].fuel === 'CNG' ? 'rgba(52,199,123,.55)' : 'rgba(229,169,60,.55)';
-        ctx.setLineDash([4, 3]); ctx.lineWidth = Math.max(1, dpr * 0.9);
-        ctx.beginPath(); ctx.moveTo(fx, padT); ctx.lineTo(fx, padT + pH); ctx.stroke();
-        ctx.fillStyle = view[i].fuel === 'CNG' ? '#34c77b' : '#e5a93c';
-        ctx.font = Math.round(9.5 * dpr) + 'px sans-serif'; ctx.textAlign = 'left';
-        ctx.fillText(view[i].fuel, fx + 3 * dpr, padT + 10 * dpr);
-        ctx.restore();
+    function boundsFor(p) {
+      if (st.yLocked) return getGlobalBounds(p);
+      let mn = Infinity, mx = -Infinity;
+      for (let i = i0; i < i1; i++) {
+        const v = p.get(st.rows[i]);
+        if (v < mn) mn = v; if (v > mx) mx = v;
+      }
+      return niceBounds(mn, mx, p.flag);
+    }
+
+    // Helper: draw clean vertical time gridlines across a vertical band
+    function drawVGrid(topY, botY) {
+      ctx.save();
+      ctx.strokeStyle = '#222d3f';
+      ctx.lineWidth = Math.max(1, dpr * 0.65);
+      ctx.setLineDash([3 * dpr, 3 * dpr]);
+      for (let t = 1; t < 4; t++) {
+        const gx = padL + (t / 4) * pW;
+        ctx.beginPath(); ctx.moveTo(gx, topY); ctx.lineTo(gx, botY); ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Helper: draw mid-drive # FUEL vertical switch markers clipped to plot area
+    function drawFuelMarkers(topY, botY, showText) {
+      for (let i = Math.max(1, i0); i < i1; i++) {
+        if (st.rows[i].fuel !== st.rows[i - 1].fuel) {
+          const fx = xOf(st.rows[i].ts);
+          if (fx < padL || fx > padL + pW) continue;
+          ctx.save();
+          ctx.strokeStyle = st.rows[i].fuel === 'CNG' ? 'rgba(52,199,123,.65)' : 'rgba(229,169,60,.65)';
+          ctx.setLineDash([4 * dpr, 3 * dpr]); ctx.lineWidth = Math.max(1, dpr * 0.9);
+          ctx.beginPath(); ctx.moveTo(fx, topY); ctx.lineTo(fx, botY); ctx.stroke();
+          if (showText) {
+            ctx.fillStyle = st.rows[i].fuel === 'CNG' ? '#34c77b' : '#e5a93c';
+            ctx.font = Math.round(9.5 * dpr) + 'px sans-serif'; ctx.textAlign = 'left';
+            ctx.fillText(st.rows[i].fuel, fx + 3 * dpr, topY + 11 * dpr);
+          }
+          ctx.restore();
+        }
       }
     }
 
-    const chs = st.plotted.map(id => ALL_PARAM_MAP[id]).filter(Boolean);
-    const stacked = (st.graphMode === 'STACKED' && chs.length > 1);
-
     if (stacked) {
-      const laneGap = Math.round(6 * dpr);
+      const laneGap = Math.round(7 * dpr);
       const laneH = (pH - laneGap * (chs.length - 1)) / chs.length;
+
       chs.forEach((p, idx) => {
         const top = padT + idx * (laneH + laneGap);
+        const bot = top + laneH;
         const col = TRACE_COLORS[idx % TRACE_COLORS.length];
-        let mn = Infinity, mx = -Infinity;
-        for (let i = 0; i < view.length; i += step) {
-          const v = p.get(view[i]);
-          if (v < mn) mn = v; if (v > mx) mx = v;
-        }
-        if (p.flag) { mn = -0.1; mx = 1.1; }
-        else if (mx - mn < 1e-6) { mn -= 1; mx += 1; }
-        else { const pad = (mx - mn) * 0.1; mn -= pad; mx += pad; }
+        const bnd = boundsFor(p);
+        const yOf = v => top + (1 - (v - bnd.min) / Math.max(1e-6, bnd.max - bnd.min)) * laneH;
 
-        // Lane background & border
-        ctx.fillStyle = '#10151f';
+        // Lane backdrop + crisp frame
+        ctx.fillStyle = '#101621';
         ctx.fillRect(padL, top, pW, laneH);
-        ctx.strokeStyle = '#1c2534'; ctx.lineWidth = 1;
+        ctx.strokeStyle = '#263347'; ctx.lineWidth = Math.max(1, dpr * 0.75);
         ctx.strokeRect(padL, top, pW, laneH);
 
-        // Y min/max labels
-        ctx.fillStyle = col; ctx.font = Math.round(9.5 * dpr) + 'px sans-serif'; ctx.textAlign = 'right';
-        ctx.fillText(p.flag ? 'ON' : mx.toFixed(p.dec), padL - 4 * dpr, top + 9 * dpr);
-        ctx.fillStyle = '#64748b';
-        ctx.fillText(p.flag ? 'OFF' : mn.toFixed(p.dec), padL - 4 * dpr, top + laneH - 2 * dpr);
+        // Visible H + V gridlines inside each lane
+        drawVGrid(top, bot);
+        const midY = top + laneH * 0.5;
+        ctx.save();
+        ctx.strokeStyle = '#222d3f'; ctx.lineWidth = Math.max(1, dpr * 0.65); ctx.setLineDash([3 * dpr, 3 * dpr]);
+        ctx.beginPath(); ctx.moveTo(padL, midY); ctx.lineTo(padL + pW, midY); ctx.stroke();
+        ctx.restore();
 
-        // Lane title watermark
-        ctx.fillStyle = col; ctx.textAlign = 'left';
-        ctx.fillText(p.name.split(' (')[0] + (p.unit ? ' (' + p.unit + ')' : ''), padL + 5 * dpr, top + 10 * dpr);
-
-        // Trace
-        ctx.strokeStyle = col; ctx.lineWidth = 1.8 * dpr * 0.75;
-        ctx.beginPath();
-        for (let i = 0; i < view.length; i += step) {
-          const v = p.get(view[i]);
-          const x = xOf(view[i].ts);
-          const y = top + (1 - (v - mn) / Math.max(1e-6, mx - mn)) * laneH;
-          i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+        // Zero reference line if 0 is inside range
+        if (!p.flag && bnd.min < 0 && bnd.max > 0) {
+          const y0 = yOf(0);
+          ctx.strokeStyle = '#3b4a61'; ctx.lineWidth = Math.max(1, dpr * 0.8);
+          ctx.beginPath(); ctx.moveTo(padL, y0); ctx.lineTo(padL + pW, y0); ctx.stroke();
         }
-        ctx.stroke();
+
+        // Clear real Y-axis labels (max, mid, min)
+        ctx.font = Math.round(9.5 * dpr) + 'px sans-serif'; ctx.textAlign = 'right';
+        ctx.fillStyle = col;
+        ctx.fillText(fmtTick(p, bnd.max), padL - 5 * dpr, top + 9 * dpr);
+        if (!p.flag && laneH >= 48 * dpr) {
+          ctx.fillStyle = '#64748b';
+          ctx.fillText(fmtTick(p, (bnd.min + bnd.max) / 2), padL - 5 * dpr, midY + 3 * dpr);
+        }
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillText(fmtTick(p, bnd.min), padL - 5 * dpr, bot - 2 * dpr);
+
+        // Lane parameter + unit header
+        ctx.fillStyle = col; ctx.textAlign = 'left';
+        ctx.font = '600 ' + Math.round(9.5 * dpr) + 'px sans-serif';
+        ctx.fillText((p.short || p.name) + (p.unit ? ' (' + p.unit + ')' : ''), padL + 5 * dpr, top + 11 * dpr);
+
+        // STRICT CLIP to lane box so X-pan never bleeds into Y-axis labels!
+        ctx.save();
+        ctx.beginPath(); ctx.rect(padL, top, pW, laneH); ctx.clip();
+        drawFuelMarkers(top, bot, idx === 0);
+        drawTrace(ctx, st.rows, i0, i1, p, col, xOf, yOf, pW, dpr);
+        ctx.restore();
       });
     } else {
-      // OVERLAY mode (real Y-axis if 1 channel; normalized 0..100% per channel if 2+ channels)
-      const single = (chs.length === 1);
-      const bounds = chs.map(p => {
-        let mn = Infinity, mx = -Infinity;
-        for (let i = 0; i < view.length; i += step) {
-          const v = p.get(view[i]);
-          if (v < mn) mn = v; if (v > mx) mx = v;
-        }
-        if (p.flag) return [-0.1, 1.1];
-        if (mx - mn < 1e-6) return [mn - 1, mx + 1];
-        const pad = (mx - mn) * 0.1;
-        return [mn - pad, mx + pad];
-      });
+      // OVERLAY mode with crisp plot box, visible H+V grid, and real color-coded Left & Right Y-axes!
+      const bnds = chs.map(p => boundsFor(p));
 
-      ctx.lineWidth = 1; ctx.font = fPx + 'px sans-serif';
-      for (let g = 0; g <= 4; g++) {
-        const frac = g / 4, yy = padT + frac * pH;
-        ctx.strokeStyle = '#18202d';
-        ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(W - padR, yy); ctx.stroke();
-        ctx.fillStyle = '#64748b'; ctx.textAlign = 'right';
-        if (single) {
-          const yVal = bounds[0][1] - frac * (bounds[0][1] - bounds[0][0]);
-          ctx.fillText(chs[0].flag ? (g===0?'ON':(g===4?'OFF':'')) : yVal.toFixed(chs[0].dec), padL - 5 * dpr, yy + 3 * dpr);
-        } else {
-          ctx.fillText((100 - g * 25) + '%', padL - 5 * dpr, yy + 3 * dpr);
-        }
+      // Plot box background & border
+      ctx.fillStyle = '#101621';
+      ctx.fillRect(padL, padT, pW, pH);
+      ctx.strokeStyle = '#263347'; ctx.lineWidth = Math.max(1, dpr * 0.75);
+      ctx.strokeRect(padL, padT, pW, pH);
+
+      // Visible H + V Gridlines + Real Y-Axis Ticks
+      drawVGrid(padT, padT + pH);
+      const b0 = bnds[0], p0 = chs[0], col0 = TRACE_COLORS[0];
+      const ticks0 = b0.ticks;
+      ctx.font = fPx + 'px sans-serif';
+
+      // Axis unit headers above Left Y (Ch 1) and Right Y (Ch 2)
+      ctx.fillStyle = col0; ctx.textAlign = 'left';
+      ctx.font = '600 ' + Math.round(10 * dpr) + 'px sans-serif';
+      ctx.fillText((p0.short || p0.name) + (p0.unit ? ' (' + p0.unit + ')' : ''), padL, padT - 6 * dpr);
+
+      if (dualOverlay) {
+        const p1 = chs[1], col1 = TRACE_COLORS[1];
+        ctx.fillStyle = col1; ctx.textAlign = 'right';
+        ctx.fillText((p1.short || p1.name) + (p1.unit ? ' (' + p1.unit + ')' : ''), padL + pW, padT - 6 * dpr);
       }
 
+      ctx.font = fPx + 'px sans-serif';
+      for (let g = 0; g < ticks0.length; g++) {
+        const tv = ticks0[g];
+        const yy = padT + (1 - (tv - b0.min) / Math.max(1e-6, b0.max - b0.min)) * pH;
+        const isZero = (!p0.flag && Math.abs(tv) < 1e-6);
+        ctx.save();
+        ctx.strokeStyle = isZero ? '#3b4a61' : '#222d3f';
+        ctx.lineWidth = Math.max(1, dpr * (isZero ? 0.95 : 0.65));
+        if (!isZero) ctx.setLineDash([3 * dpr, 3 * dpr]);
+        ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(padL + pW, yy); ctx.stroke();
+        ctx.restore();
+
+        // Left Y label (Channel 1 real values!)
+        ctx.fillStyle = dualOverlay ? col0 : '#94a3b8';
+        ctx.textAlign = 'right';
+        ctx.fillText(fmtTick(p0, tv), padL - 5 * dpr, yy + 3 * dpr);
+      }
+
+      // Right Y labels (Channel 2 real values!)
+      if (dualOverlay) {
+        const b1 = bnds[1], p1 = chs[1], col1 = TRACE_COLORS[1];
+        ctx.fillStyle = col1; ctx.textAlign = 'left';
+        b1.ticks.forEach(tv => {
+          const yy = padT + (1 - (tv - b1.min) / Math.max(1e-6, b1.max - b1.min)) * pH;
+          ctx.fillText(fmtTick(p1, tv), padL + pW + 5 * dpr, yy + 3 * dpr);
+        });
+      }
+
+      // STRICT CLIP to plot box — zero X-pan bleed!
+      ctx.save();
+      ctx.beginPath(); ctx.rect(padL, padT, pW, pH); ctx.clip();
+      drawFuelMarkers(padT, padT + pH, true);
       chs.forEach((p, idx) => {
-        const [mn, mx] = bounds[idx];
-        ctx.strokeStyle = TRACE_COLORS[idx % TRACE_COLORS.length];
-        ctx.lineWidth = (single ? 2.2 : 1.8) * dpr * 0.75;
-        ctx.beginPath();
-        for (let i = 0; i < view.length; i += step) {
-          const v = p.get(view[i]);
-          const x = xOf(view[i].ts);
-          const y = padT + (1 - (v - mn) / Math.max(1e-6, mx - mn)) * pH;
-          i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-        }
-        ctx.stroke();
+        const b = bnds[idx];
+        const yOf = v => padT + (1 - (v - b.min) / Math.max(1e-6, b.max - b.min)) * pH;
+        drawTrace(ctx, st.rows, i0, i1, p, TRACE_COLORS[idx % TRACE_COLORS.length], xOf, yOf, pW, dpr);
       });
+      ctx.restore();
     }
 
     // X-Axis Time Labels
-    ctx.fillStyle = '#64748b'; ctx.font = fPx + 'px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillStyle = '#94a3b8'; ctx.font = fPx + 'px sans-serif'; ctx.textAlign = 'center';
     for (let t = 0; t <= 4; t++) {
       const ts = st.geom.tStart + (t / 4) * (st.geom.tEnd - st.geom.tStart);
-      ctx.fillText(fTime(ts), padL + (t / 4) * pW, H - Math.round(5 * dpr));
+      ctx.fillText(fTime(ts), padL + (t / 4) * pW, H - Math.round(6 * dpr));
     }
 
-    // Crosshair
+    // Inspection Crosshair
     if (st.cursorSeq != null) {
-      const cf = view.find(r => r.seq === st.cursorSeq);
+      const cf = st.rows.find(r => r.seq === st.cursorSeq);
       if (cf) {
         const cx = xOf(cf.ts);
-        ctx.save(); ctx.strokeStyle = '#93c5fd'; ctx.lineWidth = 1.4; ctx.setLineDash([3, 3]);
-        ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, padT + pH); ctx.stroke();
-        ctx.restore();
+        if (cx >= padL && cx <= padL + pW) {
+          ctx.save(); ctx.strokeStyle = '#93c5fd'; ctx.lineWidth = Math.max(1.2, dpr); ctx.setLineDash([3 * dpr, 3 * dpr]);
+          ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, padT + pH); ctx.stroke();
+          ctx.restore();
+        }
       }
     }
     renderGraphLegend();
@@ -869,6 +1063,7 @@
     openGraphSelected: () => openGraph(Array.from(st.selected)),
     openPreset: idx => { if (PRESETS[idx]) openGraph(PRESETS[idx].ids.slice()); },
     setGraphMode: m => { st.graphMode = m; updateGraphModeBtns(); drawGraph(); },
+    toggleYLock: () => { st.yLocked = !st.yLocked; updateYLockBtn(); drawGraph(); },
     setWindow: sec => {
       st.winSec = sec;
       if (sec === 0 && st.rows.length) st.viewEndTs = st.rows[st.rows.length - 1].ts;
