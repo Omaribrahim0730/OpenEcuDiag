@@ -167,6 +167,37 @@
   .modal { background: var(--surf); border: 1px solid var(--bdr2); border-radius: 12px; padding: 14px; width: 100%; max-width: 420px; }
   details { background: var(--surf2); border: 1px solid var(--bdr); border-radius: 8px; padding: 8px 10px; margin-top: 8px; font-size: 11.5px; color: var(--txt2); }
   details summary { cursor: pointer; font-weight: 600; color: #93c5fd; list-style: none; }
+
+  /* Full-Screen All Parameters Explorer & Pro Multi-Channel Graph */
+  .px-overlay { display: none; position: fixed; inset: 0; z-index: 40; background: var(--bg); flex-direction: column; }
+  .px-overlay.open { display: flex; }
+  .px-hdr { background: var(--surf); border-bottom: 1px solid var(--bdr); padding: 9px 12px; display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .px-scroll { flex: 1; overflow-y: auto; padding: 10px 12px 76px; }
+  .px-cat { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .7px; color: #93c5fd; padding: 10px 4px 5px; border-bottom: 1px solid var(--bdr); margin-top: 4px; }
+  .px-row { display: flex; align-items: center; gap: 10px; padding: 9px 6px; border-bottom: 1px solid #161d28; cursor: pointer; }
+  .px-row.sel { background: rgba(76,139,245,.08); }
+  .px-chk { width: 20px; height: 20px; border-radius: 6px; border: 1.5px solid var(--bdr2); background: var(--well); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 800; color: #fff; flex-shrink: 0; }
+  .px-chk.on { background: #2563eb; border-color: #3b82f6; }
+  .px-main { flex: 1; min-width: 0; }
+  .px-name { font-size: 12.5px; font-weight: 600; color: var(--txt); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .px-rng { font-size: 10.5px; color: var(--mut); font-variant-numeric: tabular-nums; margin-top: 1px; }
+  .px-val { font-size: 13px; font-weight: 700; color: #cbd5e1; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  .px-selbar { display: none; position: fixed; left: 12px; right: 12px; bottom: 14px; z-index: 45; background: #162032; border: 1px solid var(--accent-bdr); border-radius: 12px; padding: 9px 10px; align-items: center; gap: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.6); }
+  .px-graph-wrap { display: none; flex: 1; flex-direction: column; padding: 8px 10px 10px; gap: 7px; min-height: 0; }
+  .px-canvas-box { flex: 1; min-height: 220px; position: relative; touch-action: none; user-select: none; display: flex; }
+  .px-canvas-box canvas { width: 100%; height: 100%; }
+
+  /* Auto-Cinema Full-Screen Graph in Landscape Orientation (~85% canvas height!) */
+  @media (orientation: landscape) {
+    body.cinema-land .hdr, body.cinema-land .nav { display: none !important; }
+    .px-overlay.graph-open .px-hdr { display: none !important; }
+    .px-overlay.graph-open .px-graph-wrap { padding: 4px 8px 6px; gap: 4px; }
+    .px-overlay.graph-open .px-land-back { display: inline-flex !important; }
+    .px-overlay.graph-open .px-gtoolbar { flex-wrap: nowrap; gap: 5px; }
+    .px-overlay.graph-open #pxGraphLegend { max-height: 28px; overflow-x: auto; flex-wrap: nowrap; }
+    .px-overlay.graph-open .px-canvas-box { min-height: 0; }
+  }
+  .px-land-back { display: none; }
 </style>
 </head>
 <body>
@@ -219,6 +250,13 @@
 
   <!-- Live Telemetry Snapshot -->
   <div class="card">
+    <div class="card-hdr">
+      <span class="title">Live Telemetry</span>
+      <button class="btn sm accent-tint" onclick="window.ParamExplorer.openLive()">
+        All Parameters
+        <svg class="ic" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+    </div>
     <div class="row-between">
       <div>
         <div class="sub" style="text-transform:uppercase;letter-spacing:.6px;">STFT</div>
@@ -594,6 +632,83 @@
   </div>
 </div>
 
+<!-- ==================== FULL-SCREEN ALL PARAMETERS & MULTI-GRAPH EXPLORER ==================== -->
+<div id="paramExplorer" class="px-overlay">
+  <div class="px-hdr">
+    <button class="btn sm" onclick="window.ParamExplorer.back()">
+      <svg class="ic" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
+      Back
+    </button>
+    <div style="flex:1;min-width:0;">
+      <div id="pxTitle" style="font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">All Parameters</div>
+      <div id="pxMeta" class="sub">119-byte ME7.9.7 stream</div>
+    </div>
+  </div>
+
+  <!-- LIST VIEW -->
+  <div id="pxListView" class="px-scroll">
+    <div id="pxPeekBar" class="row-between" style="display:none;background:var(--surf);border:1px solid var(--bdr);border-radius:9px;padding:8px 10px;margin-bottom:8px;"></div>
+    <input id="pxSearch" type="text" placeholder="Search parameter or raw byte (e.g. stft, o2, b[64])..." oninput="window.ParamExplorer.onSearch()" style="margin-top:0;margin-bottom:8px;">
+    <div class="row-between" style="margin-bottom:6px;">
+      <span class="sub">Quick Graphs</span>
+      <span class="sub">Tap row = graph · Check = multi</span>
+    </div>
+    <div id="pxPresets" class="chip-row" style="margin-bottom:6px;"></div>
+    <div id="pxListBody"></div>
+    <div id="pxSelBar" class="px-selbar">
+      <button id="pxPlotBtn" class="btn primary" onclick="window.ParamExplorer.openGraphSelected()">Plot Selected (0)</button>
+      <button class="btn sm" onclick="window.ParamExplorer.clearSel()">Clear</button>
+    </div>
+  </div>
+
+  <!-- GRAPH VIEW (Auto-Cinema in Landscape!) -->
+  <div id="pxGraphView" class="px-graph-wrap">
+    <div class="row px-gtoolbar" style="flex-wrap:wrap;gap:6px;">
+      <button class="btn sm px-land-back" onclick="window.ParamExplorer.back()">← Back</button>
+      <div class="seg" style="flex:0 0 auto;">
+        <button id="pxModeOvl" class="active" onclick="window.ParamExplorer.setGraphMode('OVERLAY')">Overlay</button>
+        <button id="pxModeStk" onclick="window.ParamExplorer.setGraphMode('STACKED')">Stacked</button>
+      </div>
+      <button class="btn sm accent-tint" onclick="window.ParamExplorer.toggleChannelPicker()">+ Channels</button>
+      <button id="pxPauseBtn" class="btn sm amber" onclick="window.ParamExplorer.togglePause()">Pause</button>
+      <button id="pxLiveBtn" class="btn sm accent-tint" style="display:none;" onclick="window.ParamExplorer.jumpLive()">Live</button>
+      <div class="seg" style="margin-left:auto;">
+        <button id="pxw10" onclick="window.ParamExplorer.setWindow(10)">10s</button>
+        <button id="pxw30" onclick="window.ParamExplorer.setWindow(30)">30s</button>
+        <button id="pxw60" class="active" onclick="window.ParamExplorer.setWindow(60)">1m</button>
+        <button id="pxw300" onclick="window.ParamExplorer.setWindow(300)">5m</button>
+        <button id="pxwAll" onclick="window.ParamExplorer.setWindow(0)">All</button>
+      </div>
+    </div>
+
+    <div id="pxGraphLegend" class="chip-row"></div>
+    <div id="pxCursor" class="scope-cursor"></div>
+
+    <div class="px-canvas-box">
+      <canvas id="pxCanvas" width="760" height="320"></canvas>
+    </div>
+
+    <div class="row" style="gap:6px;flex-shrink:0;">
+      <button class="btn sm" style="width:30px;padding:4px 0;" onclick="window.ParamExplorer.zoom(0.65)">+</button>
+      <button class="btn sm" style="width:30px;padding:4px 0;" onclick="window.ParamExplorer.zoom(1.55)">−</button>
+      <span id="pxRangeTxt" class="sub" style="min-width:96px;font-variant-numeric:tabular-nums;">--</span>
+      <input id="pxPanSlider" type="range" min="0" max="1000" value="1000" oninput="window.ParamExplorer.onPanSlider()" style="flex:1;">
+    </div>
+  </div>
+</div>
+
+<!-- Channel Picker Modal inside Graph -->
+<div id="pxChModal" class="modal-bg">
+  <div class="modal" style="max-height:80vh;display:flex;flex-direction:column;">
+    <div class="card-hdr">
+      <span class="title">Add / Remove Channels (Max 6)</span>
+      <button class="btn sm" onclick="window.ParamExplorer.toggleChannelPicker(false)">Done</button>
+    </div>
+    <input id="pxChSearch" type="text" placeholder="Filter parameters or raw bytes..." oninput="window.ParamExplorer.onChSearch()" style="margin-top:0;margin-bottom:8px;">
+    <div id="pxChList" style="overflow-y:auto;flex:1;"></div>
+  </div>
+</div>
+
 <!-- Bottom Navigation (Crisp Monochrome SVG Icons) -->
 <div class="nav">
   <button id="nv-live" class="active" onclick="go('live')">
@@ -667,6 +782,7 @@ function init() {
   loadBt();
   buildChartChanButtons();
   initCylScope();
+  if (window.ParamExplorer) window.ParamExplorer.init();
   updateFilterSummary();
   pollState();
   setInterval(pollState, 380);
@@ -832,6 +948,7 @@ function pollState() {
     else { errEl.style.display = 'none'; }
 
     if (s.frame) { lastLiveFrame = s.frame; renderLiveFrame(s.frame); }
+    if (window.ParamExplorer && window.ParamExplorer.isOpen()) window.ParamExplorer.syncLive();
     if (curTab === 'cyl') {
       syncCylHistory();
       renderCylBalance(s.balance, s.balanceStats, isCyl);
@@ -1625,7 +1742,8 @@ function refreshLogs() {
         </div>
         <div class="sub" style="margin:4px 0 8px;">${escHtml(l.car)} · ${l.sizeKb} KB · ${dt}${l.note ? ' · ' + escHtml(l.note) : ''}</div>
         <div class="row" style="gap:6px;">
-          <button class="btn sm accent-tint" style="flex:1;" onclick="openAnalyze('${escJs(l.name)}')">Analyze</button>
+          <button class="btn sm accent-tint" style="flex:1;" onclick="window.ParamExplorer.openLog('${escJs(l.name)}')">Explore</button>
+          <button class="btn sm" style="flex:1;" onclick="openAnalyze('${escJs(l.name)}')">Summary</button>
           <button class="btn sm" style="flex:1;" onclick="openInMap('${escJs(l.name)}')">Map</button>
           <button class="btn sm" onclick="openEdit('${escJs(l.name)}','${escJs(l.car)}','${escJs(l.fuel)}','${escJs(l.note)}')">Tag</button>
           <button class="btn sm danger" onclick="delLog('${escJs(l.name)}')" aria-label="Delete">
@@ -1739,6 +1857,7 @@ function renderLogChart() {
 }
 
 window.handleAndroidBack = function() {
+  if (window.ParamExplorer && window.ParamExplorer.isOpen()) { return window.ParamExplorer.back(); }
   const em = document.getElementById('editModal');
   if (em && em.classList.contains('open')) { closeEdit(); return true; }
   const ab = document.getElementById('logAnalysisBox');
@@ -1769,5 +1888,7 @@ function escJs(s) { return String(s||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'
 
 init();
 </script>
+<script src="explorer.js"></script>
+<script>if (window.ParamExplorer) window.ParamExplorer.init();</script>
 </body>
 </html>

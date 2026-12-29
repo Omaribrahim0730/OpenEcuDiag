@@ -88,6 +88,13 @@ public class DiagForegroundService extends Service {
     private volatile TelemetryFrame latestFrame = null;
     private volatile CylinderBalance latestBalance = null;
 
+    // Rolling 119B live telemetry history (~35 min @ 2.8 Hz) for All Parameters & Live Multi-Graph
+    private static final int MAX_TEL_HISTORY = 6000;
+    private final Object telLock = new Object();
+    private long telSeq = 0;
+    private int telResetEpoch = 1;
+    private final ArrayList<Object[]> telHistory = new ArrayList<>(512); // [seq(Long), tsMs(Long), fuelCode(Int), rawHex(String), frame(TelemetryFrame)]
+
     // Rolling cylinder balance stats + 12,000-frame history (~50 min @ 4Hz) + misfire event log
     private static final int MAX_BAL_HISTORY = 12000;
     private static final int MAX_BAL_EVENTS = 200;
@@ -369,6 +376,45 @@ public class DiagForegroundService extends Service {
         return logRepo.saveBalanceCsv(copy, activeCar, activeFuel, activeNote);
     }
 
+    public void clearTelemetryHistory() {
+        synchronized (telLock) {
+            telSeq = 0;
+            telResetEpoch++;
+            telHistory.clear();
+        }
+    }
+
+    public JSONObject getLiveTelemetrySince(long afterSeq) {
+        JSONObject out = new JSONObject();
+        try {
+            synchronized (telLock) {
+                out.put("epoch", telResetEpoch);
+                out.put("total", telHistory.size());
+                out.put("latestSeq", telSeq);
+                JSONArray arr = new JSONArray();
+                int startIdx = 0;
+                if (afterSeq > 0 && !telHistory.isEmpty()) {
+                    long firstSeq = (Long) telHistory.get(0)[0];
+                    if (afterSeq >= firstSeq) {
+                        startIdx = (int) Math.min(telHistory.size(), (afterSeq - firstSeq) + 1);
+                    }
+                }
+                // Cap single batch to 2500 frames (latest) if hydrating huge buffer at once
+                if (afterSeq == 0 && telHistory.size() > 2500) {
+                    startIdx = telHistory.size() - 2500;
+                }
+                for (int i = startIdx; i < telHistory.size(); i++) {
+                    Object[] row = telHistory.get(i);
+                    long sq = (Long) row[0];
+                    if (sq <= afterSeq) continue;
+                    arr.put(LogRepository.frameToCompactRow(sq, (TelemetryFrame) row[4]));
+                }
+                out.put("frames", arr);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
     public void resetLiveHeatmap() {
         synchronized (hmLock) {
             liveHmFilteredSamples = 0;
@@ -635,6 +681,12 @@ public class DiagForegroundService extends Service {
                         fr.injMs = TelemetryFrame.estimateInjMs(
                                 fr.loadPct, fr.stftPct, fr.ltftPct, fr.dfco, deadtimeMs, fullLoadMs);
                         latestFrame = fr;
+                        synchronized (telLock) {
+                            long sq = ++telSeq;
+                            if (telHistory.size() >= MAX_TEL_HISTORY) telHistory.remove(0);
+                            int fc = (fr.fuel != null && fr.fuel.toUpperCase(Locale.US).contains("CNG")) ? 1 : 0;
+                            telHistory.add(new Object[]{sq, fr.tsMs, fc, fr.rawHex != null ? fr.rawHex : "", fr});
+                        }
                         lastGoodFrameMs = fr.tsMs;
                         stallAlertSent = false;
                         consecutiveErr = 0;

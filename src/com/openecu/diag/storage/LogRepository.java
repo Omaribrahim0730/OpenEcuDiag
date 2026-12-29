@@ -708,6 +708,77 @@ public class LogRepository {
         return res;
     }
 
+    /** Compact row for All Parameters + Multi-Channel Graph (lossless 119B raw hex for ME7.9.7, or decoded cols for generic OBD2). */
+    public static JSONArray frameToCompactRow(long seq, TelemetryFrame fr) {
+        JSONArray a = new JSONArray();
+        try {
+            int fc = (fr.fuel != null && fr.fuel.toUpperCase(Locale.US).contains("CNG")) ? 1 : 0;
+            a.put(seq);
+            a.put(fr.tsMs);
+            a.put(fc);
+            if (fr.rawHex != null && fr.rawHex.length() >= 212) {
+                a.put(fr.rawHex);
+            } else {
+                a.put("");
+                a.put(Math.round(fr.rpm * 10.0) / 10.0);
+                a.put(fr.mapKpa);
+                a.put(Math.round(fr.mafKgh * 10.0) / 10.0);
+                a.put(fr.loadPct);
+                a.put(fr.ectC);
+                a.put(fr.iatC);
+                a.put(Math.round(fr.stftPct * 10.0) / 10.0);
+                a.put(Math.round(fr.ltftPct * 10.0) / 10.0);
+                a.put(fr.rka);
+                a.put(Math.round(fr.o2V * 100.0) / 100.0);
+                a.put(Math.round(fr.ignDeg * 10.0) / 10.0);
+                a.put(Math.round(fr.tpsPct * 10.0) / 10.0);
+                a.put(fr.vssKmh);
+                a.put(fr.evapFlow);
+                a.put(fr.krDeg[0]);
+                a.put(fr.krDeg[1]);
+                a.put(fr.krDeg[2]);
+                a.put(fr.krDeg[3]);
+                a.put(fr.closedLoop ? 1 : 0);
+                a.put(fr.fanOn ? 1 : 0);
+            }
+        } catch (Throwable ignored) {}
+        return a;
+    }
+
+    /** Load compact 119B frames of a saved CSV log for All Parameters + Multi-Channel Graph exploration. */
+    public JSONObject loadLogFramesCompact(String filename, int maxPts) {
+        JSONObject out = new JSONObject();
+        File f = safeResolve(filename);
+        if (f == null || !f.exists()) {
+            try { out.put("error", "Log file not found: " + filename); } catch (Exception ignored) {}
+            return out;
+        }
+        try {
+            List<TelemetryFrame> frames = parseAllFrames(f);
+            out.put("name", f.getName());
+            out.put("total", frames.size());
+            if (frames.isEmpty()) {
+                out.put("error", "Log contains 0 valid frames");
+                return out;
+            }
+            int limit = Math.max(200, Math.min(4000, maxPts));
+            int step = Math.max(1, (int) Math.ceil(frames.size() / (double) limit));
+            JSONArray arr = new JSONArray();
+            for (int i = 0; i < frames.size(); i += step) {
+                arr.put(frameToCompactRow(i + 1L, frames.get(i)));
+            }
+            // Ensure very last frame is included
+            if ((frames.size() - 1) % step != 0) {
+                arr.put(frameToCompactRow(frames.size(), frames.get(frames.size() - 1)));
+            }
+            out.put("step", step);
+            out.put("frames", arr);
+        } catch (Throwable t) {
+            try { out.put("error", "Load error: " + t.getMessage()); } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
     public static JSONArray statsGridToJson(List<Double>[][] trimsGrid, List<Integer>[][] rkasGrid) {
         JSONArray rows = new JSONArray();
         try {

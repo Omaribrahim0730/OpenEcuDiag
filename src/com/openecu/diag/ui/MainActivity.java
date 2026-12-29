@@ -313,6 +313,28 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String getLiveTelemetry(long afterSeq) {
+            try {
+                if (bound && service != null) return service.getLiveTelemetrySince(afterSeq).toString();
+            } catch (Throwable ignored) {}
+            return "{\"epoch\":1,\"total\":0,\"latestSeq\":0,\"frames\":[]}";
+        }
+
+        @JavascriptInterface
+        public void clearLiveTelemetry() {
+            try { if (bound && service != null) service.clearTelemetryHistory(); } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public String loadLogSeries(String filename, int maxPts) {
+            try {
+                return repo().loadLogFramesCompact(filename, maxPts).toString();
+            } catch (Throwable t) {
+                return "{\"error\":\"" + esc(t.getMessage()) + "\"}";
+            }
+        }
+
+        @JavascriptInterface
         public void resetLiveHeatmap() {
             try { if (bound && service != null) service.resetLiveHeatmap(); } catch (Throwable ignored) {}
         }
