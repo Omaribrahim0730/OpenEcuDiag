@@ -898,7 +898,9 @@ public class LogRepository {
 
     private static String guessFuelFromName(String name) {
         String lo = name.toLowerCase(Locale.US);
-        if (lo.contains("cng")) return "CNG";
+        if (lo.contains("_petrol") || lo.contains("-petrol")) return "Petrol";
+        if (lo.contains("_cng") || lo.contains("-cng")) return "CNG";
+        if (lo.contains("cng") && !lo.contains("petrol")) return "CNG";
         return "Petrol";
     }
 
