@@ -251,6 +251,7 @@
     winSec: 60,
     viewEndTs: 0,
     cursorSeq: null,
+    cursorDragging: false,
     geom: { padL: 52, padR: 16, padT: 16, padB: 24, tStart: 0, tEnd: 1 },
     pickerOpen: false,
     lastRenderListMs: 0
@@ -662,9 +663,14 @@
   function initGraphGestures() {
     const c = document.getElementById('pxCanvas');
     if (!c) return;
-    let dragActive = false, dragMoved = false, dragStartX = 0, dragStartEndTs = 0, dragSpanMs = 60000;
+    let dragActive = false, dragMoved = false, cursorScrub = false;
+    let dragStartX = 0, dragStartY = 0, dragStartEndTs = 0, dragSpanMs = 60000;
+    let longPressTimer = null, lastTouchMs = 0;
     let pinchDist = 0, pinchWin = 60, pinchFrac = 0.5, pinchTs = 0;
 
+    function clearLongPress() {
+      if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
+    }
     function getSpanMs() {
       if (st.rows.length < 2) return 60000;
       const tot = Math.max(2000, st.rows[st.rows.length - 1].ts - st.rows[0].ts);
@@ -676,6 +682,18 @@
       if (t1 - t0 <= spanMs) return t1;
       return Math.max(t0 + spanMs, Math.min(t1, endTs));
     }
+    function cursorClientX() {
+      if (st.cursorSeq == null || !st.rows.length) return null;
+      const cf = st.rows.find(r => r.seq === st.cursorSeq);
+      if (!cf) return null;
+      const g = st.geom;
+      const pW = Math.max(1, c.width - g.padL - g.padR);
+      const cx = g.padL + ((cf.ts - g.tStart) / Math.max(1, g.tEnd - g.tStart)) * pW;
+      if (cx < g.padL || cx > g.padL + pW) return null;
+      const rect = c.getBoundingClientRect();
+      return rect.left + (cx / Math.max(1, c.width)) * rect.width;
+    }
+    // O(log N) binary-search cursor pick for butter-smooth 60 FPS scrubbing!
     function pickAtX(clientX) {
       if (!st.rows.length) return;
       const rect = c.getBoundingClientRect();
@@ -683,25 +701,45 @@
       const g = st.geom;
       const frac = Math.max(0, Math.min(1, (px - g.padL) / Math.max(1, c.width - g.padL - g.padR)));
       const targetTs = g.tStart + frac * (g.tEnd - g.tStart);
-      let best = st.rows[0], bestD = Math.abs(st.rows[0].ts - targetTs);
-      for (let i = 1; i < st.rows.length; i++) {
-        const d = Math.abs(st.rows[i].ts - targetTs);
-        if (d < bestD) { bestD = d; best = st.rows[i]; }
+      let idx = lowerBound(st.rows, targetTs);
+      if (idx >= st.rows.length) idx = st.rows.length - 1;
+      if (idx > 0 && Math.abs(st.rows[idx - 1].ts - targetTs) < Math.abs(st.rows[idx].ts - targetTs)) idx--;
+      const best = st.rows[idx];
+      if (st.cursorSeq !== best.seq || st.cursorDragging) {
+        st.cursorSeq = best.seq;
+        showCursor(best);
+        drawGraph();
       }
-      st.cursorSeq = best.seq;
-      showCursor(best);
-      drawGraph();
     }
 
     c.addEventListener('touchstart', e => {
       if (st.rows.length < 2) return;
+      clearLongPress();
       if (e.touches.length === 1) {
-        dragActive = true; dragMoved = false;
+        dragActive = true; dragMoved = false; cursorScrub = false;
         dragStartX = e.touches[0].clientX;
+        dragStartY = e.touches[0].clientY;
         dragSpanMs = getSpanMs();
         dragStartEndTs = (st.paused || st.source === 'LOG') ? st.viewEndTs : st.rows[st.rows.length - 1].ts;
+
+        // Direct grab if touching near the existing inspect crosshair (±26 CSS px)!
+        const existingX = cursorClientX();
+        if (existingX != null && Math.abs(dragStartX - existingX) <= 26) {
+          cursorScrub = true;
+          st.cursorDragging = true;
+          pickAtX(dragStartX);
+        } else {
+          // Tap & hold (~300 ms) anywhere enters smooth inspect-line scrub mode!
+          longPressTimer = setTimeout(() => {
+            if (!dragActive || dragMoved) return;
+            cursorScrub = true;
+            st.cursorDragging = true;
+            if (navigator.vibrate) { try { navigator.vibrate(18); } catch (_) {} }
+            pickAtX(dragStartX);
+          }, 300);
+        }
       } else if (e.touches.length === 2) {
-        dragActive = false;
+        dragActive = false; cursorScrub = false; st.cursorDragging = false;
         pinchDist = Math.max(10, Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY));
         const sp = getSpanMs();
         pinchWin = sp / 1000;
@@ -717,15 +755,26 @@
       if (st.rows.length < 2) return;
       e.preventDefault();
       if (e.touches.length === 1 && dragActive) {
-        const dx = e.touches[0].clientX - dragStartX;
-        if (Math.abs(dx) > 5) dragMoved = true;
-        const rect = c.getBoundingClientRect();
-        const dt = -(dx / Math.max(1, rect.width)) * dragSpanMs;
-        st.paused = true;
-        st.viewEndTs = clampEnd(dragStartEndTs + dt, dragSpanMs);
-        updateGraphPauseUi();
-        drawGraph();
+        const tx = e.touches[0].clientX, ty = e.touches[0].clientY;
+        if (cursorScrub) {
+          pickAtX(tx);
+          return;
+        }
+        const dx = tx - dragStartX, dy = ty - dragStartY;
+        if (Math.abs(dx) > 7 || Math.abs(dy) > 7) {
+          dragMoved = true;
+          clearLongPress();
+        }
+        if (dragMoved) {
+          const rect = c.getBoundingClientRect();
+          const dt = -(dx / Math.max(1, rect.width)) * dragSpanMs;
+          st.paused = true;
+          st.viewEndTs = clampEnd(dragStartEndTs + dt, dragSpanMs);
+          updateGraphPauseUi();
+          drawGraph();
+        }
       } else if (e.touches.length === 2 && pinchDist > 0) {
+        clearLongPress();
         const d = Math.max(10, Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY));
         st.winSec = Math.max(5, Math.min(7200, Math.round(pinchWin * (pinchDist / d))));
         const ns = st.winSec * 1000;
@@ -735,11 +784,19 @@
       }
     }, { passive: false });
 
-    c.addEventListener('touchend', e => {
-      if (dragActive && !dragMoved && e.changedTouches.length === 1) pickAtX(e.changedTouches[0].clientX);
-      dragActive = false; pinchDist = 0;
-    });
-    c.addEventListener('click', e => pickAtX(e.clientX));
+    function endTouch(e) {
+      clearLongPress();
+      lastTouchMs = Date.now();
+      const wasScrub = cursorScrub;
+      if (dragActive && !dragMoved && !wasScrub && e.changedTouches && e.changedTouches.length === 1) {
+        pickAtX(e.changedTouches[0].clientX);
+      }
+      dragActive = false; cursorScrub = false; pinchDist = 0;
+      if (st.cursorDragging) { st.cursorDragging = false; drawGraph(); }
+    }
+    c.addEventListener('touchend', endTouch);
+    c.addEventListener('touchcancel', endTouch);
+    c.addEventListener('click', e => { if (Date.now() - lastTouchMs > 400) pickAtX(e.clientX); });
     window.addEventListener('resize', () => { if (st.open && st.view === 'GRAPH') setTimeout(drawGraph, 60); });
   }
 
@@ -856,9 +913,11 @@
       : null;
     const useMultiLane = (lanes && lanes.length > 1);
     const dualOverlay = (!useMultiLane && chs.length >= 2);
+    // In wide / landscape multi-lane view, mirror Y-axis numbers on the right edge too!
+    const mirrorRightY = (useMultiLane && W >= 520 * dpr);
 
     const padL = Math.round(36 * dpr);
-    const padR = Math.round((dualOverlay ? 34 : 8) * dpr);
+    const padR = Math.round(((dualOverlay || mirrorRightY) ? 36 : 8) * dpr);
     const padT = Math.round(16 * dpr);
     const padB = Math.round(20 * dpr);
     const pW = W - padL - padR, pH = H - padT - padB;
@@ -901,14 +960,14 @@
       return niceBounds(mn, mx, p.flag);
     }
 
-    // Helper: draw fine vertical grid (8 major + 8 minor = 16 vertical divisions!)
+    // Helper: draw higher-contrast fine vertical grid (8 major + 8 minor = 16 vertical divisions!)
     function drawVGrid(topY, botY) {
       ctx.save();
       for (let t = 1; t < 16; t++) {
         const gx = padL + (t / 16) * pW;
         const major = (t % 2 === 0);
-        ctx.strokeStyle = major ? '#263347' : '#182130';
-        ctx.lineWidth = Math.max(1, dpr * (major ? 0.7 : 0.5));
+        ctx.strokeStyle = major ? '#2f4059' : '#1a2538';
+        ctx.lineWidth = Math.max(1, dpr * (major ? 0.75 : 0.5));
         ctx.setLineDash(major ? [3 * dpr, 3 * dpr] : []);
         ctx.beginPath(); ctx.moveTo(gx, topY); ctx.lineTo(gx, botY); ctx.stroke();
       }
@@ -934,6 +993,8 @@
         }
       }
     }
+
+    const inspectLanes = [];
 
     if (useMultiLane) {
       const laneGap = Math.round(6 * dpr);
@@ -964,32 +1025,41 @@
         }
         const bnd = niceBounds(mn, mx, allFlags, 4);
         const yOf = v => top + (1 - (v - bnd.min) / Math.max(1e-6, bnd.max - bnd.min)) * laneH;
+        inspectLanes.push({ top, bot, yOf, items: lane.items });
 
-        // Lane backdrop + crisp border
-        ctx.fillStyle = '#101621';
+        // Alternating horizontal zebra bands between major ticks (makes rows effortlessly trackable across wide landscape screens!)
+        const lTicks = bnd.ticks;
+        ctx.fillStyle = '#0e141f';
         ctx.fillRect(padL, top, pW, laneH);
-        ctx.strokeStyle = '#263347'; ctx.lineWidth = Math.max(1, dpr * 0.75);
+        if (!allFlags && lTicks.length >= 2) {
+          for (let g = 0; g + 1 < lTicks.length; g++) {
+            const yHi = yOf(lTicks[g + 1]);
+            const yLo = yOf(lTicks[g]);
+            ctx.fillStyle = (g % 2 === 1) ? '#152032' : '#0e141f';
+            ctx.fillRect(padL, yHi, pW, Math.max(0, yLo - yHi));
+          }
+        }
+        ctx.strokeStyle = '#33455e'; ctx.lineWidth = Math.max(1, dpr * 0.85);
         ctx.strokeRect(padL, top, pW, laneH);
 
-        // Fine V grid (16 vertical divisions) + Fine H grid aligned to exact nice ticks + halfway minor subdivisions!
+        // High-contrast V grid (16 divisions) + H grid aligned to exact nice ticks + halfway minor subdivisions!
         drawVGrid(top, bot);
-        const lTicks = bnd.ticks;
         ctx.save();
         for (let g = 0; g < lTicks.length; g++) {
           const tv = lTicks[g];
           const hy = yOf(tv);
           if (g > 0 && g < lTicks.length - 1) {
             const isZero = (!allFlags && Math.abs(tv) < 1e-6);
-            ctx.strokeStyle = isZero ? '#475569' : '#273449';
-            ctx.lineWidth = Math.max(1, dpr * (isZero ? 0.9 : 0.7));
-            ctx.setLineDash(isZero ? [] : [3 * dpr, 3 * dpr]);
+            ctx.strokeStyle = isZero ? '#5a708f' : '#384c69';
+            ctx.lineWidth = Math.max(1, dpr * (isZero ? 0.95 : 0.8));
+            ctx.setLineDash(isZero ? [] : [4 * dpr, 3 * dpr]);
             ctx.beginPath(); ctx.moveTo(padL, hy); ctx.lineTo(padL + pW, hy); ctx.stroke();
           }
           // Minor subdivision halfway to next major tick (doubles horizontal grid density!)
           if (!allFlags && g + 1 < lTicks.length) {
             const midY = yOf((tv + lTicks[g + 1]) * 0.5);
-            ctx.strokeStyle = '#182232';
-            ctx.lineWidth = Math.max(1, dpr * 0.5);
+            ctx.strokeStyle = '#202e44';
+            ctx.lineWidth = Math.max(1, dpr * 0.55);
             ctx.setLineDash([]);
             ctx.beginPath(); ctx.moveTo(padL, midY); ctx.lineTo(padL + pW, midY); ctx.stroke();
           }
@@ -999,26 +1069,31 @@
         // Zero reference line if 0 is strictly inside range and not already on a tick
         if (!allFlags && bnd.min < 0 && bnd.max > 0 && !lTicks.some(tv => Math.abs(tv) < 1e-6)) {
           const y0 = yOf(0);
-          ctx.strokeStyle = '#475569'; ctx.lineWidth = Math.max(1, dpr * 0.85);
+          ctx.strokeStyle = '#5a708f'; ctx.lineWidth = Math.max(1, dpr * 0.9);
           ctx.beginPath(); ctx.moveTo(padL, y0); ctx.lineTo(padL + pW, y0); ctx.stroke();
         }
 
-        // Exact Y-axis tick labels aligned to the real major gridlines (skip interior ticks if lane is short)
-        ctx.font = Math.round(9 * dpr) + 'px sans-serif'; ctx.textAlign = 'right';
-        const minLabelGap = 20 * dpr;
+        // Exact Y-axis tick labels (mirrored on RIGHT edge too in wide landscape view!)
+        ctx.font = Math.round((laneH < 70 * dpr ? 8.5 : 9) * dpr) + 'px sans-serif';
+        const minLabelGap = 13 * dpr;
         let lastLabelY = -9999;
-        // Draw top (max) first, bottom (min) always, and interior ticks when spacing allows
         for (let g = lTicks.length - 1; g >= 0; g--) {
           const tv = lTicks[g];
           const isTop = (g === lTicks.length - 1);
           const isBot = (g === 0);
-          const ly = isTop ? (top + 8 * dpr) : (isBot ? (bot - 2 * dpr) : (yOf(tv) + 3 * dpr));
+          const ly = isTop ? (top + 7 * dpr) : (isBot ? (bot - 2 * dpr) : (yOf(tv) + 3 * dpr));
           if (!isTop && !isBot) {
             if (Math.abs(ly - lastLabelY) < minLabelGap) continue;
             if (Math.abs(ly - (bot - 2 * dpr)) < minLabelGap) continue;
           }
-          ctx.fillStyle = isTop ? (lane.items.length === 1 ? primary.col : '#cbd5e1') : (isBot ? '#94a3b8' : '#7b8ba3');
-          ctx.fillText(fmtTick(primary.p, tv), padL - 4 * dpr, ly);
+          const lbl = fmtTick(primary.p, tv);
+          ctx.fillStyle = isTop ? (lane.items.length === 1 ? primary.col : '#dbe4f0') : (isBot ? '#a3b3c9' : '#8a9cb5');
+          ctx.textAlign = 'right';
+          ctx.fillText(lbl, padL - 4 * dpr, ly);
+          if (mirrorRightY) {
+            ctx.textAlign = 'left';
+            ctx.fillText(lbl, padL + pW + 4 * dpr, ly);
+          }
           lastLabelY = ly;
         }
 
@@ -1052,19 +1127,27 @@
         ctx.restore();
       });
     } else {
-      // OVERLAY mode with crisp plot box, visible H+V grid, and real color-coded Left & Right Y-axes!
+      // OVERLAY mode with alternating horizontal zebra bands, crisp high-contrast H+V grid, and real color-coded Left & Right Y-axes!
       const bnds = chs.map(p => boundsFor(p));
-
-      // Plot box background & border
-      ctx.fillStyle = '#101621';
-      ctx.fillRect(padL, padT, pW, pH);
-      ctx.strokeStyle = '#263347'; ctx.lineWidth = Math.max(1, dpr * 0.75);
-      ctx.strokeRect(padL, padT, pW, pH);
-
-      // Visible H + V Gridlines + Real Y-Axis Ticks
-      drawVGrid(padT, padT + pH);
       const b0 = bnds[0], p0 = chs[0], col0 = TRACE_COLORS[0];
       const ticks0 = b0.ticks;
+
+      // Alternating horizontal zebra bands
+      ctx.fillStyle = '#0e141f';
+      ctx.fillRect(padL, padT, pW, pH);
+      if (!p0.flag && ticks0.length >= 2) {
+        for (let g = 0; g + 1 < ticks0.length; g++) {
+          const yHi = padT + (1 - (ticks0[g + 1] - b0.min) / Math.max(1e-6, b0.max - b0.min)) * pH;
+          const yLo = padT + (1 - (ticks0[g] - b0.min) / Math.max(1e-6, b0.max - b0.min)) * pH;
+          ctx.fillStyle = (g % 2 === 1) ? '#152032' : '#0e141f';
+          ctx.fillRect(padL, yHi, pW, Math.max(0, yLo - yHi));
+        }
+      }
+      ctx.strokeStyle = '#33455e'; ctx.lineWidth = Math.max(1, dpr * 0.85);
+      ctx.strokeRect(padL, padT, pW, pH);
+
+      // High-contrast H + V Gridlines + Real Y-Axis Ticks
+      drawVGrid(padT, padT + pH);
       ctx.font = fPx + 'px sans-serif';
 
       // Axis unit headers above Left Y (Ch 1) and Right Y (Ch 2)
@@ -1084,9 +1167,9 @@
         const yy = padT + (1 - (tv - b0.min) / Math.max(1e-6, b0.max - b0.min)) * pH;
         const isZero = (!p0.flag && Math.abs(tv) < 1e-6);
         ctx.save();
-        ctx.strokeStyle = isZero ? '#475569' : '#263347';
-        ctx.lineWidth = Math.max(1, dpr * (isZero ? 0.95 : 0.65));
-        if (!isZero) ctx.setLineDash([3 * dpr, 3 * dpr]);
+        ctx.strokeStyle = isZero ? '#5a708f' : '#384c69';
+        ctx.lineWidth = Math.max(1, dpr * (isZero ? 0.95 : 0.75));
+        if (!isZero) ctx.setLineDash([4 * dpr, 3 * dpr]);
         ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(padL + pW, yy); ctx.stroke();
         ctx.restore();
 
@@ -1094,13 +1177,13 @@
         if (g + 1 < ticks0.length) {
           const midTv = (tv + ticks0[g + 1]) * 0.5;
           const myy = padT + (1 - (midTv - b0.min) / Math.max(1e-6, b0.max - b0.min)) * pH;
-          ctx.strokeStyle = '#182130';
-          ctx.lineWidth = Math.max(1, dpr * 0.5);
+          ctx.strokeStyle = '#202e44';
+          ctx.lineWidth = Math.max(1, dpr * 0.55);
           ctx.beginPath(); ctx.moveTo(padL, myy); ctx.lineTo(padL + pW, myy); ctx.stroke();
         }
 
         // Left Y label (Channel 1 real values!)
-        ctx.fillStyle = dualOverlay ? col0 : '#94a3b8';
+        ctx.fillStyle = dualOverlay ? col0 : '#a3b3c9';
         ctx.textAlign = 'right';
         ctx.fillText(fmtTick(p0, tv), padL - 4 * dpr, yy + 3 * dpr);
       }
@@ -1125,6 +1208,14 @@
         drawTrace(ctx, st.rows, i0, i1, p, TRACE_COLORS[idx % TRACE_COLORS.length], xOf, yOf, pW, dpr);
       });
       ctx.restore();
+
+      inspectLanes.push({
+        top: padT, bot: padT + pH, yOf: null,
+        items: chs.map((p, idx) => {
+          const b = bnds[idx];
+          return { p, col: TRACE_COLORS[idx % TRACE_COLORS.length], yOf: v => padT + (1 - (v - b.min) / Math.max(1e-6, b.max - b.min)) * pH };
+        })
+      });
     }
 
     // X-Axis Time Labels (edge-aligned so leftmost/rightmost timestamps never clip!)
@@ -1135,15 +1226,85 @@
       ctx.fillText(fTime(ts), padL + (t / 4) * pW, H - Math.round(5 * dpr));
     }
 
-    // Inspection Crosshair
+    // Movable Inspection Crosshair + Intersection Dots + Live Floating Inline Value Callouts!
     if (st.cursorSeq != null) {
       const cf = st.rows.find(r => r.seq === st.cursorSeq);
       if (cf) {
         const cx = xOf(cf.ts);
         if (cx >= padL && cx <= padL + pW) {
-          ctx.save(); ctx.strokeStyle = '#93c5fd'; ctx.lineWidth = Math.max(1.2, dpr); ctx.setLineDash([3 * dpr, 3 * dpr]);
+          const active = st.cursorDragging;
+          ctx.save();
+          ctx.strokeStyle = active ? '#60a5fa' : '#93c5fd';
+          ctx.lineWidth = Math.max(1.2, (active ? 1.6 : 1.15) * dpr);
+          ctx.setLineDash(active ? [] : [3 * dpr, 3 * dpr]);
           ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, padT + pH); ctx.stroke();
           ctx.restore();
+
+          // Draggable handle pill at top of crosshair ("◀ HH:MM:SS ▶")
+          const tLbl = (active ? '◀ ' : '◂ ') + fTime(cf.ts) + (active ? ' ▶' : ' ▸');
+          ctx.font = '600 ' + Math.round(8.5 * dpr) + 'px sans-serif';
+          const tw = ctx.measureText(tLbl).width + 10 * dpr;
+          const th = 13 * dpr;
+          const hx = Math.max(padL, Math.min(padL + pW - tw, cx - tw / 2));
+          const hy = Math.max(1 * dpr, padT - th + 1 * dpr);
+          ctx.fillStyle = active ? '#2563eb' : '#1b2a42';
+          ctx.strokeStyle = active ? '#93c5fd' : '#4b6587';
+          ctx.lineWidth = Math.max(1, 0.9 * dpr);
+          ctx.fillRect(hx, hy, tw, th);
+          ctx.strokeRect(hx, hy, tw, th);
+          ctx.fillStyle = '#f1f5f9';
+          ctx.textAlign = 'center';
+          ctx.fillText(tLbl, hx + tw / 2, hy + th - 3.5 * dpr);
+
+          // Highlighted dots on every trace + crisp inline value badge right beside the crosshair!
+          const flipLeft = (cx > padL + pW * 0.72);
+          ctx.font = '600 ' + Math.round(8.5 * dpr) + 'px sans-serif';
+          inspectLanes.forEach(il => {
+            const parts = [];
+            il.items.forEach(it => {
+              const v = it.p.get(cf);
+              const fn = it.yOf || il.yOf;
+              const py = Math.max(il.top + 2 * dpr, Math.min(il.bot - 2 * dpr, fn(v)));
+              // Intersection ring dot
+              ctx.beginPath();
+              ctx.arc(cx, py, 3.6 * dpr, 0, Math.PI * 2);
+              ctx.fillStyle = it.col;
+              ctx.fill();
+              ctx.strokeStyle = '#0d1118';
+              ctx.lineWidth = 1.2 * dpr;
+              ctx.stroke();
+
+              const vTxt = it.p.flag ? (v ? 'ON' : 'OFF') : (Number(v).toFixed(it.p.dec) + (it.p.unit && it.p.unit !== it.p.short ? it.p.unit : ''));
+              parts.push({ lbl: (il.items.length > 1 ? ((it.p.short || it.p.id) + ' ') : '') + vTxt, col: it.col, py, v });
+            });
+
+            // Compact inline floating callout inside each lane (shows active values right next to your finger!)
+            if (useMultiLane && parts.length) {
+              // If grouped lane has >2 items (like KR1-4), show nonzero ones first or compact single line
+              const showParts = (parts.length > 2)
+                ? (parts.filter(x => Math.abs(x.v) > 1e-6).length ? parts.filter(x => Math.abs(x.v) > 1e-6) : [parts[0]])
+                : parts;
+              const lineH = 12 * dpr;
+              const boxH = showParts.length * lineH + 4 * dpr;
+              let maxW = 0;
+              showParts.forEach(sp => { maxW = Math.max(maxW, ctx.measureText(sp.lbl).width); });
+              const boxW = maxW + 10 * dpr;
+              const bx = flipLeft ? (cx - boxW - 7 * dpr) : (cx + 7 * dpr);
+              const anchorY = showParts[0].py;
+              const by = Math.max(il.top + 13 * dpr, Math.min(il.bot - boxH - 2 * dpr, anchorY - boxH / 2));
+
+              ctx.fillStyle = 'rgba(13, 17, 24, 0.88)';
+              ctx.strokeStyle = active ? '#60a5fa' : '#33455e';
+              ctx.lineWidth = Math.max(1, 0.8 * dpr);
+              ctx.fillRect(bx, by, boxW, boxH);
+              ctx.strokeRect(bx, by, boxW, boxH);
+              ctx.textAlign = 'left';
+              showParts.forEach((sp, idx) => {
+                ctx.fillStyle = sp.col;
+                ctx.fillText(sp.lbl, bx + 5 * dpr, by + (idx + 1) * lineH);
+              });
+            }
+          });
         }
       }
     }
