@@ -24,6 +24,7 @@ import com.openecu.diag.profiles.VehicleProfile;
 import com.openecu.diag.storage.LogRepository;
 import com.openecu.diag.transport.ElmTransport;
 import com.openecu.diag.ui.MainActivity;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -76,6 +77,10 @@ public class DiagForegroundService extends Service {
     private volatile double deadtimeMs = 0.70;
     private volatile double fullLoadMs = 11.5;
     private volatile int minEctC = 80;
+    private volatile int minN = 5;
+    private volatile boolean untrimmedInj = true;
+    private volatile boolean excludeEvap = true;
+    private volatile boolean steadyOnly = true;
     private volatile long lastTtsHudMs = 0;
     private volatile long lastTtsKnockMs = 0;
 
@@ -90,13 +95,19 @@ public class DiagForegroundService extends Service {
     private int[] balSpikes200 = new int[4];
     private int[] balSpikes400 = new int[4];
 
-    // Flipped live heatmaps: [10 MAP/Inj rows][12 RPM cols] matching Landi Renzo Omegas
+    // Flipped live heatmaps: [10 MAP/Inj rows][12 RPM cols] storing lists for median, spread & per-cell rka
     private final Object hmLock = new Object();
-    private final int[][] liveMapN = new int[LogRepository.MAP_CENTERS.length][LogRepository.RPM_CENTERS.length];
-    private final double[][] liveMapSum = new double[LogRepository.MAP_CENTERS.length][LogRepository.RPM_CENTERS.length];
-    private final int[][] liveInjN = new int[LogRepository.INJ_CENTERS.length][LogRepository.RPM_CENTERS.length];
-    private final double[][] liveInjSum = new double[LogRepository.INJ_CENTERS.length][LogRepository.RPM_CENTERS.length];
+    @SuppressWarnings("unchecked")
+    private final List<Double>[][] liveMapTrims = new ArrayList[LogRepository.MAP_CENTERS.length][LogRepository.RPM_CENTERS.length];
+    @SuppressWarnings("unchecked")
+    private final List<Integer>[][] liveMapRkas = new ArrayList[LogRepository.MAP_CENTERS.length][LogRepository.RPM_CENTERS.length];
+    @SuppressWarnings("unchecked")
+    private final List<Double>[][] liveInjTrims = new ArrayList[LogRepository.INJ_CENTERS.length][LogRepository.RPM_CENTERS.length];
+    @SuppressWarnings("unchecked")
+    private final List<Integer>[][] liveInjRkas = new ArrayList[LogRepository.INJ_CENTERS.length][LogRepository.RPM_CENTERS.length];
+    private final List<TelemetryFrame> recentFrames = new ArrayList<>(8);
     private int liveHmFilteredSamples = 0;
+    private int liveRkaMin = 99999, liveRkaMax = -99999;
 
     // One-shot command results
     private volatile JSONObject lastDtcResult = new JSONObject();
@@ -114,6 +125,18 @@ public class DiagForegroundService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        for (int r = 0; r < liveMapTrims.length; r++) {
+            for (int c = 0; c < liveMapTrims[r].length; c++) {
+                liveMapTrims[r][c] = new ArrayList<>();
+                liveMapRkas[r][c] = new ArrayList<>();
+            }
+        }
+        for (int r = 0; r < liveInjTrims.length; r++) {
+            for (int c = 0; c < liveInjTrims[r].length; c++) {
+                liveInjTrims[r][c] = new ArrayList<>();
+                liveInjRkas[r][c] = new ArrayList<>();
+            }
+        }
         logRepo = new LogRepository(this);
         createNotificationChannels();
         try {
@@ -219,6 +242,13 @@ public class DiagForegroundService extends Service {
         if (minEct >= 0 && minEct <= 115) this.minEctC = minEct;
     }
 
+    public void setMapFilters(int minNVal, boolean untrimmed, boolean noEvap, boolean steady) {
+        if (minNVal >= 1 && minNVal <= 50) this.minN = minNVal;
+        this.untrimmedInj = untrimmed;
+        this.excludeEvap = noEvap;
+        this.steadyOnly = steady;
+    }
+
     public double getDeadtimeMs() { return deadtimeMs; }
     public double getFullLoadMs() { return fullLoadMs; }
     public int getMinEctC() { return minEctC; }
@@ -286,16 +316,19 @@ public class DiagForegroundService extends Service {
     public void resetLiveHeatmap() {
         synchronized (hmLock) {
             liveHmFilteredSamples = 0;
-            for (int r = 0; r < liveMapN.length; r++) {
-                for (int c = 0; c < liveMapN[r].length; c++) {
-                    liveMapN[r][c] = 0;
-                    liveMapSum[r][c] = 0;
+            liveRkaMin = 99999;
+            liveRkaMax = -99999;
+            recentFrames.clear();
+            for (int r = 0; r < liveMapTrims.length; r++) {
+                for (int c = 0; c < liveMapTrims[r].length; c++) {
+                    if (liveMapTrims[r][c] != null) liveMapTrims[r][c].clear();
+                    if (liveMapRkas[r][c] != null) liveMapRkas[r][c].clear();
                 }
             }
-            for (int r = 0; r < liveInjN.length; r++) {
-                for (int c = 0; c < liveInjN[r].length; c++) {
-                    liveInjN[r][c] = 0;
-                    liveInjSum[r][c] = 0;
+            for (int r = 0; r < liveInjTrims.length; r++) {
+                for (int c = 0; c < liveInjTrims[r].length; c++) {
+                    if (liveInjTrims[r][c] != null) liveInjTrims[r][c].clear();
+                    if (liveInjRkas[r][c] != null) liveInjRkas[r][c].clear();
                 }
             }
         }
@@ -586,20 +619,31 @@ public class DiagForegroundService extends Service {
     }
 
     private void updateLiveHeatmap(TelemetryFrame fr) {
-        if (fr.ectC < minEctC || !fr.closedLoop || fr.dfco || fr.rpm < 550) return;
-        int rpmCol = LogRepository.findNearestRpmBin(fr.rpm);
-        int mapRow = LogRepository.findNearestMapBin(fr.mapKpa);
-        int injRow = LogRepository.findNearestInjBin(fr.injMs);
-        double trim = fr.stftPct + fr.ltftPct;
         synchronized (hmLock) {
+            recentFrames.add(fr);
+            if (recentFrames.size() > 6) recentFrames.remove(0);
+
+            if (fr.ectC < minEctC || !fr.closedLoop || fr.dfco || fr.wot || fr.rpm < 550) return;
+            if (excludeEvap && fr.evapFlow > 0) return;
+            if (steadyOnly && !LogRepository.isSteadyState(recentFrames, recentFrames.size() - 1)) return;
+
+            int rpmCol = LogRepository.findNearestRpmBin(fr.rpm);
+            int mapRow = LogRepository.findNearestMapBin(fr.mapKpa);
+            double injVal = TelemetryFrame.estimateInjMs(
+                    fr.loadPct, fr.stftPct, fr.ltftPct, fr.dfco, deadtimeMs, fullLoadMs, untrimmedInj);
+            int injRow = LogRepository.findNearestInjBin(injVal);
+            double trim = fr.stftPct + fr.ltftPct;
+
             liveHmFilteredSamples++;
-            if (rpmCol >= 0 && mapRow >= 0) {
-                liveMapN[mapRow][rpmCol]++;
-                liveMapSum[mapRow][rpmCol] += trim;
+            if (fr.rka < liveRkaMin) liveRkaMin = fr.rka;
+            if (fr.rka > liveRkaMax) liveRkaMax = fr.rka;
+            if (rpmCol >= 0 && mapRow >= 0 && liveMapTrims[mapRow][rpmCol].size() < 2000) {
+                liveMapTrims[mapRow][rpmCol].add(trim);
+                liveMapRkas[mapRow][rpmCol].add(fr.rka);
             }
-            if (rpmCol >= 0 && injRow >= 0) {
-                liveInjN[injRow][rpmCol]++;
-                liveInjSum[injRow][rpmCol] += trim;
+            if (rpmCol >= 0 && injRow >= 0 && liveInjTrims[injRow][rpmCol].size() < 2000) {
+                liveInjTrims[injRow][rpmCol].add(trim);
+                liveInjRkas[injRow][rpmCol].add(fr.rka);
             }
         }
     }
@@ -682,6 +726,10 @@ public class DiagForegroundService extends Service {
             j.put("deadtimeMs", deadtimeMs);
             j.put("fullLoadMs", fullLoadMs);
             j.put("minEctC", minEctC);
+            j.put("minN", minN);
+            j.put("untrimmedInj", untrimmedInj);
+            j.put("excludeEvap", excludeEvap);
+            j.put("steadyOnly", steadyOnly);
 
             long ageMs = (lastGoodFrameMs > 0) ? Math.max(0, System.currentTimeMillis() - lastGoodFrameMs) : -1;
             j.put("ageSec", ageMs >= 0 ? Math.round(ageMs / 100.0) / 10.0 : -1);
@@ -711,8 +759,10 @@ public class DiagForegroundService extends Service {
 
             synchronized (hmLock) {
                 j.put("liveHmSamples", liveHmFilteredSamples);
-                j.put("liveHeatmap", LogRepository.gridToJson(liveMapN, liveMapSum));
-                j.put("liveOmegasHeatmap", LogRepository.gridToJson(liveInjN, liveInjSum));
+                j.put("liveRkaMin", liveRkaMin < 9999 ? liveRkaMin : 0);
+                j.put("liveRkaMax", liveRkaMax > -9999 ? liveRkaMax : 0);
+                j.put("liveHeatmap", LogRepository.statsGridToJson(liveMapTrims, liveMapRkas));
+                j.put("liveOmegasHeatmap", LogRepository.statsGridToJson(liveInjTrims, liveInjRkas));
             }
 
             j.put("dtcResult", lastDtcResult);

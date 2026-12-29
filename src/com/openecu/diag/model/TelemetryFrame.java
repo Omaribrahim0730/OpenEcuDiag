@@ -38,10 +38,15 @@ public class TelemetryFrame {
      */
     public static double estimateInjMs(int loadPct, double stftPct, double ltftPct,
                                        boolean dfco, double deadtimeMs, double fullLoadMs) {
+        return estimateInjMs(loadPct, stftPct, ltftPct, dfco, deadtimeMs, fullLoadMs, false);
+    }
+
+    public static double estimateInjMs(int loadPct, double stftPct, double ltftPct,
+                                       boolean dfco, double deadtimeMs, double fullLoadMs, boolean untrimmed) {
         if (dfco || loadPct <= 0) return 0.0;
         double dead = Math.max(0.10, Math.min(2.50, deadtimeMs));
         double full = Math.max(3.0, Math.min(30.0, fullLoadMs));
-        double trimMul = Math.max(0.65, Math.min(1.40, 1.0 + (stftPct + ltftPct) / 100.0));
+        double trimMul = untrimmed ? 1.0 : Math.max(0.65, Math.min(1.40, 1.0 + (stftPct + ltftPct) / 100.0));
         return Math.max(dead, dead + (loadPct / 100.0) * full * trimMul);
     }
 
@@ -49,6 +54,7 @@ public class TelemetryFrame {
     public boolean inGear;
     public boolean idleSw;
     public boolean dfco;
+    public boolean tipIn;
     public boolean closedLoop;
     public boolean wot;
 
@@ -91,6 +97,7 @@ public class TelemetryFrame {
             j.put("inGear", inGear);
             j.put("idleSw", idleSw);
             j.put("dfco", dfco);
+            j.put("tipIn", tipIn);
             j.put("cl", closedLoop);
             j.put("wot", wot);
             j.put("dtcCount", dtcCount);

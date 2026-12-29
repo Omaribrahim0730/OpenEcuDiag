@@ -151,6 +151,12 @@ public class MainActivity extends Activity {
                 sp.getFloat("fullLoadMs", 11.5f),
                 sp.getInt("minEctC", 80)
         );
+        service.setMapFilters(
+                sp.getInt("minN", 5),
+                sp.getBoolean("untrimmedInj", true),
+                sp.getBoolean("excludeEvap", true),
+                sp.getBoolean("steadyOnly", true)
+        );
     }
 
     private LogRepository repo() {
@@ -255,6 +261,20 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void setMapFilters(int minN, boolean untrimmedInj, boolean excludeEvap, boolean steadyOnly) {
+            try {
+                if (minN < 1 || minN > 50) minN = 5;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putInt("minN", minN)
+                        .putBoolean("untrimmedInj", untrimmedInj)
+                        .putBoolean("excludeEvap", excludeEvap)
+                        .putBoolean("steadyOnly", steadyOnly)
+                        .apply();
+                if (bound && service != null) service.setMapFilters(minN, untrimmedInj, excludeEvap, steadyOnly);
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
         public void setMode(String modeName) {
             try {
                 if (!bound || service == null) return;
@@ -333,8 +353,19 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String analyzeLogFull(String filename, double deadtimeMs, double fullLoadMs, int minEctC, String fuelSubset) {
+            SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+            return analyzeLogFiltered(filename, deadtimeMs, fullLoadMs, minEctC, fuelSubset,
+                    sp.getBoolean("untrimmedInj", true),
+                    sp.getBoolean("excludeEvap", true),
+                    sp.getBoolean("steadyOnly", true));
+        }
+
+        @JavascriptInterface
+        public String analyzeLogFiltered(String filename, double deadtimeMs, double fullLoadMs, int minEctC,
+                                         String fuelSubset, boolean untrimmedInj, boolean excludeEvap, boolean steadyOnly) {
             try {
-                return repo().analyzeLog(filename, 500, deadtimeMs, fullLoadMs, minEctC, fuelSubset).toString();
+                return repo().analyzeLog(filename, 500, deadtimeMs, fullLoadMs, minEctC, fuelSubset,
+                        untrimmedInj, excludeEvap, steadyOnly).toString();
             } catch (Throwable t) {
                 return "{\"error\":\"" + esc(t.getMessage()) + "\"}";
             }

@@ -84,6 +84,10 @@
   .hm-table th, .hm-table td { text-align: center; padding: 5px 4px; font-size: 11px; border-right: 1px solid #1c2635; border-bottom: 1px solid #1c2635; font-variant-numeric: tabular-nums; min-width: 44px; }
   .hm-table th { background: #101722; color: var(--mut); font-weight: 700; }
   .hm-table th:first-child { position: sticky; left: 0; z-index: 5; background: #131c29; border-right: 2px solid #2b3a4f; min-width: 52px; color: var(--cyan); }
+  .hm-table td.hm-cell { cursor: pointer; }
+  .hm-table td.hm-low { opacity: .34; background: rgba(148,163,184,.06) !important; color: #94a3b8 !important; }
+  .hm-table td.hm-sel { outline: 2px solid var(--cyan); outline-offset: -2px; }
+  .cell-inspect { display: none; margin-bottom: 6px; padding: 7px 10px; border-radius: 9px; background: #101826; border: 1px solid var(--cyan); font-size: 11px; line-height: 1.45; }
 
   .log-item { background: var(--card2); border: 1px solid var(--bdr); border-radius: 11px; padding: 10px; margin-bottom: 8px; }
   .modal-bg { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.75); z-index: 50; padding: 16px; align-items: center; justify-content: center; }
@@ -241,19 +245,30 @@
     </div>
 
     <!-- Filters & Injector Deadtime / Scale -->
-    <div class="grid3" style="background:var(--card2);padding:8px;border-radius:10px;border:1px solid var(--bdr);margin-bottom:8px;">
+    <div class="grid4" style="background:var(--card2);padding:8px;border-radius:10px;border:1px solid var(--bdr);margin-bottom:6px;">
       <div>
-        <label style="margin:0;">Min ECT (°C)</label>
+        <label style="margin:0;">Min ECT°C</label>
         <input id="inMinEct" type="number" step="5" min="0" max="110" value="80" style="margin-top:3px;padding:6px;" onchange="saveMapCal()">
       </div>
       <div>
-        <label style="margin:0;">Deadtime (ms)</label>
+        <label style="margin:0;">Min N</label>
+        <input id="inMinN" type="number" step="1" min="1" max="50" value="5" style="margin-top:3px;padding:6px;" onchange="saveMapFilters()">
+      </div>
+      <div>
+        <label style="margin:0;">Dead (ms)</label>
         <input id="inDeadMs" type="number" step="0.05" min="0.1" max="2.5" value="0.70" style="margin-top:3px;padding:6px;" onchange="saveMapCal()">
       </div>
       <div>
-        <label style="margin:0;">100% Load (ms)</label>
+        <label style="margin:0;">100% (ms)</label>
         <input id="inFullMs" type="number" step="0.2" min="3.0" max="30.0" value="11.5" style="margin-top:3px;padding:6px;" onchange="saveMapCal()">
       </div>
+    </div>
+
+    <!-- Accuracy Filter Toggles (Median + Per-Cell rka) -->
+    <div class="row" style="margin-bottom:8px;">
+      <button id="togUntrim" class="btn sm" style="flex:1;" onclick="toggleMapFlag('untrim')">✓ Untrimmed Inj</button>
+      <button id="togEvap" class="btn sm" style="flex:1;" onclick="toggleMapFlag('evap')">✓ EVAP=0 Only</button>
+      <button id="togSteady" class="btn sm" style="flex:1;" onclick="toggleMapFlag('steady')">✓ Steady-State</button>
     </div>
 
     <details>
@@ -298,8 +313,9 @@
     </div>
 
     <div id="hmInfoBar" style="font-size:11px;color:var(--mut);margin:8px 0 6px;">
-      Green = ±3% | Yellow = ±4–8% | Red = &gt;8% (closed-loop, non-DFCO, ECT ≥ Min ECT).
+      Median trims: Green = ±3% | Yellow = ±4–8% | Red = &gt;8% (dimmed if n &lt; Min N). Tap any cell for spread &amp; per-cell rka.
     </div>
+    <div id="cellInspect" class="cell-inspect"></div>
     <div class="hm-wrap" id="hmContainer"></div>
   </div>
 </div>
@@ -419,6 +435,8 @@ let fuelFilter = 'ALL';
 let hmMode = 'SINGLE'; // 'SINGLE' | 'DIFF' | 'LIVE'
 let hmAxis = 'INJ';    // 'INJ' | 'MAP'
 let singleFuelSub = 'ALL'; // 'ALL' | 'PETROL' | 'CNG'
+let flagUntrim = true, flagNoEvap = true, flagSteady = true;
+let lastRenderedGrid = null, lastRenderedIsDiff = false, lastRenderedIsOm = true;
 let profiles = [];
 let lastAn = null;
 let lastLiveFrame = null;
@@ -558,6 +576,11 @@ function pollState() {
       if (s.deadtimeMs != null) document.getElementById('inDeadMs').value = Number(s.deadtimeMs).toFixed(2);
       if (s.fullLoadMs != null) document.getElementById('inFullMs').value = Number(s.fullLoadMs).toFixed(1);
       if (s.minEctC != null) document.getElementById('inMinEct').value = s.minEctC;
+      if (s.minN != null) document.getElementById('inMinN').value = s.minN;
+      if (s.untrimmedInj != null) flagUntrim = !!s.untrimmedInj;
+      if (s.excludeEvap != null) flagNoEvap = !!s.excludeEvap;
+      if (s.steadyOnly != null) flagSteady = !!s.steadyOnly;
+      updateMapFlagButtons();
       updateTtsButtons();
       const po = profiles.find(x => x.id === s.profileId);
       document.getElementById('profDesc').textContent = po ? po.desc : '';
@@ -609,8 +632,9 @@ function pollState() {
     if (curTab === 'cng' && hmMode === 'LIVE') {
       const grid = (hmAxis === 'INJ') ? s.liveOmegasHeatmap : s.liveHeatmap;
       if (grid) {
-        const minE = document.getElementById('inMinEct').value;
-        document.getElementById('hmInfoBar').innerHTML = `Live session: <b>${s.liveHmSamples || 0}</b> samples (ECT ≥ ${minE}°C, Closed-Loop, non-DFCO).`;
+        const o = getMapOpts();
+        const rkaTxt = formatRkaDrift(s.liveRkaMin, s.liveRkaMax);
+        document.getElementById('hmInfoBar').innerHTML = `Live (Median): <b>${s.liveHmSamples || 0}</b> frames (ECT≥${o.ect}°C, MinN=${o.minN}) • ${rkaTxt}`;
         renderHeatmapTable(grid, false, hmAxis === 'INJ');
       }
     }
@@ -722,18 +746,59 @@ function getMapOpts() {
   const dead = parseFloat(document.getElementById('inDeadMs').value);
   const full = parseFloat(document.getElementById('inFullMs').value);
   const ect = parseInt(document.getElementById('inMinEct').value, 10);
+  const minN = parseInt(document.getElementById('inMinN').value, 10);
   return {
     dead: (!isNaN(dead) && dead >= 0.1 && dead <= 2.5) ? dead : 0.70,
     full: (!isNaN(full) && full >= 3.0 && full <= 30.0) ? full : 11.5,
-    ect:  (!isNaN(ect) && ect >= 0 && ect <= 115) ? ect : 80
+    ect:  (!isNaN(ect) && ect >= 0 && ect <= 115) ? ect : 80,
+    minN: (!isNaN(minN) && minN >= 1 && minN <= 50) ? minN : 5,
+    untrim: flagUntrim,
+    noEvap: flagNoEvap,
+    steady: flagSteady
   };
+}
+
+function updateMapFlagButtons() {
+  const bu = document.getElementById('togUntrim');
+  const be = document.getElementById('togEvap');
+  const bs = document.getElementById('togSteady');
+  bu.className = 'btn sm ' + (flagUntrim ? '' : 'sec');
+  be.className = 'btn sm ' + (flagNoEvap ? '' : 'sec');
+  bs.className = 'btn sm ' + (flagSteady ? '' : 'sec');
+  bu.textContent = (flagUntrim ? '✓ Untrimmed Inj' : 'Trimmed Inj');
+  be.textContent = (flagNoEvap ? '✓ EVAP=0 Only' : 'All EVAP');
+  bs.textContent = (flagSteady ? '✓ Steady-State' : 'Raw Frames');
+}
+
+function toggleMapFlag(which) {
+  if (which === 'untrim') flagUntrim = !flagUntrim;
+  if (which === 'evap') flagNoEvap = !flagNoEvap;
+  if (which === 'steady') flagSteady = !flagSteady;
+  updateMapFlagButtons();
+  saveMapFilters();
+}
+
+function saveMapFilters() {
+  const o = getMapOpts();
+  B.setMapFilters(o.minN, o.untrim, o.noEvap, o.steady);
+  document.getElementById('cellInspect').style.display = 'none';
+  if (hmMode === 'SINGLE') computeSingleMap();
+  else if (hmMode === 'DIFF') computeCngDiff();
 }
 
 function saveMapCal() {
   const o = getMapOpts();
   B.setMapCalibration(o.dead, o.full, o.ect);
+  document.getElementById('cellInspect').style.display = 'none';
   if (hmMode === 'SINGLE') computeSingleMap();
   else if (hmMode === 'DIFF') computeCngDiff();
+}
+
+function formatRkaDrift(mn, mx) {
+  if (mn == null || mx == null) return 'rka: --';
+  if (mx - mn >= 4) return `<span class="c-yel">⚠ rka drifted ${mn}..${mx}</span>`;
+  if (mn === mx) return `<span class="c-grn">rka steady (${mn})</span>`;
+  return `rka ${mn}..${mx}`;
 }
 
 function fillCalFromLive() {
@@ -818,12 +883,14 @@ function computeSingleMap() {
       return;
     }
     const o = getMapOpts();
-    const an = JSON.parse(B.analyzeLogFull(name, o.dead, o.full, o.ect, singleFuelSub));
+    const an = JSON.parse(B.analyzeLogFiltered(name, o.dead, o.full, o.ect, singleFuelSub, o.untrim, o.noEvap, o.steady));
     if (an.error) { alert(an.error); return; }
     const isOm = (hmAxis === 'INJ');
     const grid = isOm ? an.omegasHeatmap : an.heatmap;
+    const rkaTxt = formatRkaDrift(an.mapRkaMin, an.mapRkaMax);
     document.getElementById('hmInfoBar').innerHTML =
-      `<b>${escHtml(name)}</b> [${singleFuelSub}] • <b>${an.mapFilteredSamples || 0}</b>/${an.count} frames (Petrol:${an.petrolFrames||0}, CNG:${an.cngFrames||0}, ECT ≥ ${o.ect}°C).`;
+      `<b>${escHtml(name)}</b> [${singleFuelSub}] • <b>${an.mapFilteredSamples || 0}</b>/${an.count} frames (Median, MinN=${o.minN}, ECT≥${o.ect}°C) • ${rkaTxt} • Tap cell for per-cell rka.`;
+    document.getElementById('cellInspect').style.display = 'none';
     renderHeatmapTable(grid, false, isOm);
   } catch (e) {
     alert('Map error: ' + e);
@@ -836,10 +903,9 @@ function computeCngDiff() {
     const cName = document.getElementById('selCngLog').value;
     if (!pName || !cName) return;
     const o = getMapOpts();
-    // Automatically filter to Petrol frames for baseline & CNG frames for target when a log has mid-drive switches!
     const sameFile = (pName === cName);
-    const pAn = JSON.parse(B.analyzeLogFull(pName, o.dead, o.full, o.ect, sameFile ? 'PETROL' : 'ALL'));
-    const cAn = JSON.parse(B.analyzeLogFull(cName, o.dead, o.full, o.ect, sameFile ? 'CNG' : 'ALL'));
+    const pAn = JSON.parse(B.analyzeLogFiltered(pName, o.dead, o.full, o.ect, sameFile ? 'PETROL' : 'ALL', o.untrim, o.noEvap, o.steady));
+    const cAn = JSON.parse(B.analyzeLogFiltered(cName, o.dead, o.full, o.ect, sameFile ? 'CNG' : 'ALL', o.untrim, o.noEvap, o.steady));
     if (pAn.error || cAn.error) { alert(pAn.error || cAn.error); return; }
     const isOm = (hmAxis === 'INJ');
     const pGrid = isOm ? pAn.omegasHeatmap : pAn.heatmap;
@@ -850,8 +916,13 @@ function computeCngDiff() {
       const row = [];
       for (let c = 0; c < cols; c++) {
         const pc = pGrid[r][c], cc = cGrid[r][c];
-        if (pc.n >= 3 && cc.n >= 3 && pc.avg !== null && cc.avg !== null) {
-          row.push({ n: Math.min(pc.n, cc.n), avg: Math.round((cc.avg - pc.avg) * 10) / 10 });
+        if (pc.n > 0 && cc.n > 0 && pc.avg !== null && cc.avg !== null) {
+          row.push({
+            n: Math.min(pc.n, cc.n),
+            avg: Math.round((cc.avg - pc.avg) * 10) / 10,
+            petAvg: pc.avg, petN: pc.n, petRka: pc.rkaMed,
+            cngAvg: cc.avg, cngN: cc.n, cngRka: cc.rkaMed
+          });
         } else {
           row.push({ n: 0, avg: null });
         }
@@ -859,7 +930,8 @@ function computeCngDiff() {
       diff.push(row);
     }
     document.getElementById('hmInfoBar').innerHTML =
-      `Showing <b>CNG − Petrol</b>${sameFile ? ' (from same mixed log!)' : ''} (ECT ≥ ${o.ect}°C): apply <b>+%</b> (raise Omegas K) or <b>−%</b> (lower K).`;
+      `<b>CNG − Petrol</b>${sameFile ? ' (same log!)' : ''} (Median, MinN=${o.minN}, ECT≥${o.ect}°C): <b>+%</b> raise K, <b>−%</b> lower K. Tap cell for details.`;
+    document.getElementById('cellInspect').style.display = 'none';
     renderHeatmapTable(diff, true, isOm);
   } catch (e) {
     alert('Diff error: ' + e);
@@ -867,6 +939,8 @@ function computeCngDiff() {
 }
 
 function renderHeatmapTable(grid, isDiff, isOmegas) {
+  lastRenderedGrid = grid; lastRenderedIsDiff = isDiff; lastRenderedIsOm = isOmegas;
+  const minN = getMapOpts().minN;
   const rLbls = isOmegas ? INJ_ROWS : MAP_ROWS;
   const cLbls = RPM_COLS;
   const corner = isOmegas ? 'ms \\ RPM' : 'kPa \\ RPM';
@@ -878,16 +952,40 @@ function renderHeatmapTable(grid, isDiff, isOmegas) {
       if (!cell || cell.n === 0 || cell.avg === null) {
         h += '<td style="color:#334155;">—</td>';
       } else {
+        const low = cell.n < minN;
         const a = Math.abs(cell.avg);
         const bg = a <= 3 ? 'rgba(34,197,94,.22)' : (a <= 8 ? 'rgba(250,204,21,.22)' : 'rgba(248,113,113,.28)');
         const fg = a <= 3 ? '#4ade80' : (a <= 8 ? '#fde047' : '#fca5a5');
-        h += `<td style="background:${bg};color:${fg};"><b>${fmtSign(cell.avg)}</b><div style="font-size:9px;opacity:.75;">(${cell.n})</div></td>`;
+        h += `<td class="hm-cell ${low?'hm-low':''}" data-r="${r}" data-c="${c}" onclick="inspectCell(${r},${c},this)" style="background:${bg};color:${fg};"><b>${fmtSign(cell.avg)}</b><div style="font-size:9px;opacity:.75;">(${cell.n})</div></td>`;
       }
     }
     h += '</tr>';
   }
   h += '</table>';
   document.getElementById('hmContainer').innerHTML = h;
+}
+
+function inspectCell(r, c, td) {
+  if (!lastRenderedGrid || !lastRenderedGrid[r] || !lastRenderedGrid[r][c]) return;
+  const cell = lastRenderedGrid[r][c];
+  document.querySelectorAll('.hm-table td.hm-sel').forEach(x => x.classList.remove('hm-sel'));
+  if (td) td.classList.add('hm-sel');
+  const yLbl = (lastRenderedIsOm ? INJ_ROWS[r] + ' ms' : MAP_ROWS[r] + ' kPa');
+  const xLbl = RPM_COLS[c] + ' RPM';
+  const box = document.getElementById('cellInspect');
+  box.style.display = 'block';
+  if (lastRenderedIsDiff) {
+    box.innerHTML = `<b class="c-cyan">${yLbl} × ${xLbl}</b> → Diff <b>${fmtSign(cell.avg)}%</b><br>` +
+      `Petrol: <b>${fmtSign(cell.petAvg)}%</b> (n=${cell.petN}, rka=${cell.petRka ?? '--'}) | ` +
+      `CNG: <b>${fmtSign(cell.cngAvg)}%</b> (n=${cell.cngN}, rka=${cell.cngRka ?? '--'})`;
+  } else {
+    const rkaStr = (cell.rkaMed != null)
+      ? `Cell rka: <b>${cell.rkaMed >= 0 ? '+' : ''}${cell.rkaMed}</b> [${cell.rkaMin}..${cell.rkaMax}]`
+      : 'Cell rka: --';
+    const spStr = (cell.spread != null) ? ` • Spread ±${Number(cell.spread).toFixed(1)}%` : '';
+    const lowWarn = (cell.n < getMapOpts().minN) ? ' <span class="c-yel">(below Min N — low confidence)</span>' : '';
+    box.innerHTML = `<b class="c-cyan">${yLbl} × ${xLbl}</b> → Median <b>${fmtSign(cell.avg)}%</b> (n=${cell.n}${spStr})${lowWarn}<br>${rkaStr}`;
+  }
 }
 
 // ==================== SAVED LOGS (IN SETTINGS) ====================

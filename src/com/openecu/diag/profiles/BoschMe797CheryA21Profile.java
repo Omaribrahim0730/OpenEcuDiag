@@ -153,6 +153,7 @@ public class BoschMe797CheryA21Profile implements VehicleProfile {
         f.inGear = (b[20] & 0x80) != 0;
         f.idleSw = (b[21] & 0x01) != 0;
         f.dfco = (b[21] & 0x08) != 0;
+        f.tipIn = (b[21] & 0x10) != 0;
         f.closedLoop = (b[22] & 0x01) != 0;
         f.wot = (b[22] & 0x10) != 0;
         f.faultFlags = b[25];

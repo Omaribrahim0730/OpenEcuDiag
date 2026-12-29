@@ -317,18 +317,61 @@ public class LogRepository {
     }
 
     public JSONObject analyzeLog(String filename, int maxChartPts) {
-        return analyzeLog(filename, maxChartPts, 0.70, 11.5, 80, "ALL");
+        return analyzeLog(filename, maxChartPts, 0.70, 11.5, 80, "ALL", true, true, true);
     }
 
     public JSONObject analyzeLog(String filename, int maxChartPts, double deadtimeMs, double fullLoadMs, int minEctC) {
-        return analyzeLog(filename, maxChartPts, deadtimeMs, fullLoadMs, minEctC, "ALL");
+        return analyzeLog(filename, maxChartPts, deadtimeMs, fullLoadMs, minEctC, "ALL", true, true, true);
+    }
+
+    public JSONObject analyzeLog(String filename, int maxChartPts, double deadtimeMs, double fullLoadMs, int minEctC, String fuelSubset) {
+        return analyzeLog(filename, maxChartPts, deadtimeMs, fullLoadMs, minEctC, fuelSubset, true, true, true);
+    }
+
+    /**
+     * Tight 4-stage steady-state filter over a 5-frame (~1.4s) sliding window:
+     *  1. Cooldown: all 5 frames [i-4..i] must be closed-loop, non-DFCO, non-WOT, non-TipIn.
+     *  2. Stability: over [i-3..i] (~1.1s), Load span <= 4%, MAP span <= 4 kPa, TPS span <= 3.5%.
+     *  3. Smooth RPM: allows smooth pulls (|dRPM| <= 260) while rejecting gear shifts/jerks (|d2RPM| <= 120).
+     *  4. Decel rejection: rejects closed-throttle trailing decel above 1100 RPM (TPS < 2.5% or MAP <= 24 kPa).
+     */
+    public static boolean isSteadyState(List<TelemetryFrame> frames, int idx) {
+        if (idx < 4 || idx >= frames.size()) return false;
+        TelemetryFrame f = frames.get(idx);
+        for (int k = idx - 4; k <= idx; k++) {
+            TelemetryFrame x = frames.get(k);
+            if (!x.closedLoop || x.dfco || x.wot || x.tipIn) return false;
+        }
+        int minLoad = 999, maxLoad = -999, minMap = 999, maxMap = -999;
+        double minTps = 999, maxTps = -999;
+        for (int k = idx - 3; k <= idx; k++) {
+            TelemetryFrame x = frames.get(k);
+            if (x.loadPct < minLoad) minLoad = x.loadPct;
+            if (x.loadPct > maxLoad) maxLoad = x.loadPct;
+            if (x.mapKpa < minMap) minMap = x.mapKpa;
+            if (x.mapKpa > maxMap) maxMap = x.mapKpa;
+            if (x.tpsPct < minTps) minTps = x.tpsPct;
+            if (x.tpsPct > maxTps) maxTps = x.tpsPct;
+        }
+        if (maxLoad - minLoad > 4) return false;
+        if (maxMap - minMap > 4) return false;
+        if (maxTps - minTps > 3.5) return false;
+
+        double dr1 = f.rpm - frames.get(idx - 1).rpm;
+        double dr2 = frames.get(idx - 1).rpm - frames.get(idx - 2).rpm;
+        if (Math.abs(dr1) > 260.0 || Math.abs(dr1 - dr2) > 120.0) return false;
+
+        if (f.rpm > 1100.0 && (f.tpsPct < 2.5 || f.mapKpa <= 24)) return false;
+        return true;
     }
 
     /**
      * Full native analysis + downsampled chart data + Flipped Landi Renzo Omegas (10 Inj x 12 RPM)
-     * and Single-Center MAP (10 MAP x 12 RPM) heatmaps with configurable Min ECT & Fuel subset filter.
+     * and Single-Center MAP (10 MAP x 12 RPM) median heatmaps with per-cell rka & spread stats.
      */
-    public JSONObject analyzeLog(String filename, int maxChartPts, double deadtimeMs, double fullLoadMs, int minEctC, String fuelSubset) {
+    @SuppressWarnings("unchecked")
+    public JSONObject analyzeLog(String filename, int maxChartPts, double deadtimeMs, double fullLoadMs,
+                                 int minEctC, String fuelSubset, boolean untrimmedInj, boolean excludeEvap, boolean steadyOnly) {
         JSONObject res = new JSONObject();
         File f = safeResolve(filename);
         if (f == null || !f.exists()) {
@@ -380,14 +423,27 @@ public class LogRepository {
             res.put("cngFrames", cngFrames);
             res.put("fuelSubset", fSub);
 
-            // Flipped Heatmaps:
-            //   mapGrid: [10 MAP rows][12 RPM cols]
-            //   injGrid: [10 Inj-ms rows][12 RPM cols] (Landi Renzo Omegas layout!)
-            int[][] mapN = new int[MAP_CENTERS.length][RPM_CENTERS.length];
-            double[][] mapSum = new double[MAP_CENTERS.length][RPM_CENTERS.length];
-            int[][] injN = new int[INJ_CENTERS.length][RPM_CENTERS.length];
-            double[][] injSum = new double[INJ_CENTERS.length][RPM_CENTERS.length];
+            // Flipped Heatmaps (storing lists per cell for Median, IQR spread, and per-cell rka stats):
+            //   mapTrims: [10 MAP rows][12 RPM cols]
+            //   injTrims: [10 Inj-ms rows][12 RPM cols] (Landi Renzo Omegas layout)
+            List<Double>[][] mapTrims = new ArrayList[MAP_CENTERS.length][RPM_CENTERS.length];
+            List<Integer>[][] mapRkas = new ArrayList[MAP_CENTERS.length][RPM_CENTERS.length];
+            List<Double>[][] injTrims = new ArrayList[INJ_CENTERS.length][RPM_CENTERS.length];
+            List<Integer>[][] injRkas = new ArrayList[INJ_CENTERS.length][RPM_CENTERS.length];
+            for (int r = 0; r < MAP_CENTERS.length; r++) {
+                for (int c = 0; c < RPM_CENTERS.length; c++) {
+                    mapTrims[r][c] = new ArrayList<>();
+                    mapRkas[r][c] = new ArrayList<>();
+                }
+            }
+            for (int r = 0; r < INJ_CENTERS.length; r++) {
+                for (int c = 0; c < RPM_CENTERS.length; c++) {
+                    injTrims[r][c] = new ArrayList<>();
+                    injRkas[r][c] = new ArrayList<>();
+                }
+            }
             int mapFilteredSamples = 0;
+            int mapRkaMin = 99999, mapRkaMax = -99999;
 
             int fanCycles = 0;
             boolean prevFan = false;
@@ -450,23 +506,29 @@ public class LogRepository {
                     }
                 }
 
-                // Heatmaps (respects configurable Min ECT filter, fuelSubset, closed-loop, non-DFCO)
+                // Heatmaps (configurable Min ECT, fuelSubset, EVAP=0, Steady-State, Untrimmed/Trimmed Inj)
                 boolean fuelOk = "ALL".equals(fSub)
                         || ("CNG".equals(fSub) && fr.fuel != null && fr.fuel.toUpperCase(Locale.US).contains("CNG"))
                         || ("PETROL".equals(fSub) && (fr.fuel == null || !fr.fuel.toUpperCase(Locale.US).contains("CNG")));
-                if (fuelOk && fr.ectC >= minEctC && fr.closedLoop && !fr.dfco && fr.rpm >= 550) {
+                boolean evapOk = !excludeEvap || (fr.evapFlow == 0);
+                boolean steadyOk = !steadyOnly || isSteadyState(frames, i);
+                if (fuelOk && evapOk && steadyOk && fr.ectC >= minEctC && fr.closedLoop && !fr.dfco && !fr.wot && fr.rpm >= 550) {
                     mapFilteredSamples++;
+                    if (fr.rka < mapRkaMin) mapRkaMin = fr.rka;
+                    if (fr.rka > mapRkaMax) mapRkaMax = fr.rka;
+                    double totalTrim = fr.stftPct + fr.ltftPct;
                     int rpmCol = findNearestRpmBin(fr.rpm);
                     int mapRow = findNearestMapBin(fr.mapKpa);
                     if (rpmCol >= 0 && mapRow >= 0) {
-                        mapN[mapRow][rpmCol]++;
-                        mapSum[mapRow][rpmCol] += (fr.stftPct + fr.ltftPct);
+                        mapTrims[mapRow][rpmCol].add(totalTrim);
+                        mapRkas[mapRow][rpmCol].add(fr.rka);
                     }
-                    double inj = TelemetryFrame.estimateInjMs(fr.loadPct, fr.stftPct, fr.ltftPct, fr.dfco, deadtimeMs, fullLoadMs);
+                    double inj = TelemetryFrame.estimateInjMs(
+                            fr.loadPct, fr.stftPct, fr.ltftPct, fr.dfco, deadtimeMs, fullLoadMs, untrimmedInj);
                     int injRow = findNearestInjBin(inj);
                     if (rpmCol >= 0 && injRow >= 0) {
-                        injN[injRow][rpmCol]++;
-                        injSum[injRow][rpmCol] += (fr.stftPct + fr.ltftPct);
+                        injTrims[injRow][rpmCol].add(totalTrim);
+                        injRkas[injRow][rpmCol].add(fr.rka);
                     }
                 }
 
@@ -558,9 +620,11 @@ public class LogRepository {
             res.put("summary", sum);
             res.put("pulls", pulls);
             res.put("mapFilteredSamples", mapFilteredSamples);
+            res.put("mapRkaMin", mapRkaMin < 9999 ? mapRkaMin : 0);
+            res.put("mapRkaMax", mapRkaMax > -9999 ? mapRkaMax : 0);
 
-            res.put("heatmap", gridToJson(mapN, mapSum));
-            res.put("omegasHeatmap", gridToJson(injN, injSum));
+            res.put("heatmap", statsGridToJson(mapTrims, mapRkas));
+            res.put("omegasHeatmap", statsGridToJson(injTrims, injRkas));
 
             int step = Math.max(1, frames.size() / Math.max(100, maxChartPts));
             JSONArray pts = new JSONArray();
@@ -587,6 +651,43 @@ public class LogRepository {
             try { res.put("error", "Analyze error: " + t.getMessage()); } catch (Exception ignored) {}
         }
         return res;
+    }
+
+    public static JSONArray statsGridToJson(List<Double>[][] trimsGrid, List<Integer>[][] rkasGrid) {
+        JSONArray rows = new JSONArray();
+        try {
+            for (int r = 0; r < trimsGrid.length; r++) {
+                JSONArray row = new JSONArray();
+                for (int c = 0; c < trimsGrid[r].length; c++) {
+                    List<Double> ts = trimsGrid[r][c];
+                    List<Integer> rs = rkasGrid[r][c];
+                    JSONObject cell = new JSONObject();
+                    int n = ts.size();
+                    cell.put("n", n);
+                    if (n > 0) {
+                        List<Double> sorted = new ArrayList<>(ts);
+                        Collections.sort(sorted);
+                        double med = (n % 2 == 1) ? sorted.get(n / 2) : (sorted.get(n / 2 - 1) + sorted.get(n / 2)) / 2.0;
+                        double q25 = sorted.get(Math.max(0, (int) Math.floor((n - 1) * 0.25)));
+                        double q75 = sorted.get(Math.min(n - 1, (int) Math.ceil((n - 1) * 0.75)));
+                        cell.put("avg", round1(med));
+                        cell.put("spread", round1((q75 - q25) / 2.0));
+                        if (rs != null && !rs.isEmpty()) {
+                            List<Integer> sr = new ArrayList<>(rs);
+                            Collections.sort(sr);
+                            cell.put("rkaMed", sr.get(sr.size() / 2));
+                            cell.put("rkaMin", sr.get(0));
+                            cell.put("rkaMax", sr.get(sr.size() - 1));
+                        }
+                    } else {
+                        cell.put("avg", JSONObject.NULL);
+                    }
+                    row.put(cell);
+                }
+                rows.put(row);
+            }
+        } catch (Throwable ignored) {}
+        return rows;
     }
 
     public static JSONArray gridToJson(int[][] nGrid, double[][] sumGrid) {

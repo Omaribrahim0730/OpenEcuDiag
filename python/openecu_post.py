@@ -29,10 +29,10 @@ DEFAULT_LOG_DIR = "/storage/emulated/0/Documents/CheryA21_Logs"
 
 
 def estimate_inj_ms(load_pct: int, stft: float, ltft: float, dfco: bool,
-                    deadtime_ms: float = 0.70, full_load_ms: float = 11.5) -> float:
+                    deadtime_ms: float = 0.70, full_load_ms: float = 11.5, untrimmed: bool = False) -> float:
     if dfco or load_pct <= 0:
         return 0.0
-    trim_mul = max(0.65, min(1.40, 1.0 + (stft + ltft) / 100.0))
+    trim_mul = 1.0 if untrimmed else max(0.65, min(1.40, 1.0 + (stft + ltft) / 100.0))
     return max(deadtime_ms, deadtime_ms + (load_pct / 100.0) * full_load_ms * trim_mul)
 
 
@@ -62,6 +62,7 @@ def decode_2101(payload_hex: str, deadtime_ms: float = 0.70, full_load_ms: float
         "in_gear": bool(b[20] & 0x80),
         "idle_sw": bool(b[21] & 0x01),
         "dfco": dfco,
+        "tip_in": bool(b[21] & 0x10),
         "closed_loop": bool(b[22] & 0x01),
         "wot": bool(b[22] & 0x10),
         "batt_v": round(b[31] * 0.068, 2),
@@ -88,7 +89,8 @@ def decode_2101(payload_hex: str, deadtime_ms: float = 0.70, full_load_ms: float
         "evap_duty": b[96],
         "odo_km": (b[99] << 16) | (b[100] << 8) | b[101],
         "run_min": (b[103] << 16) | (b[104] << 8) | b[105],
-        "inj_ms": round(estimate_inj_ms(load_pct, stft, ltft, dfco, deadtime_ms, full_load_ms), 2),
+        "inj_ms": round(estimate_inj_ms(load_pct, stft, ltft, dfco, deadtime_ms, full_load_ms, False), 2),
+        "base_inj_ms": round(estimate_inj_ms(load_pct, stft, ltft, dfco, deadtime_ms, full_load_ms, True), 2),
     }
 
 
@@ -186,36 +188,70 @@ def filter_by_fuel(frames: List[Dict], fuel_opt: str) -> List[Dict]:
     return [x for x in frames if "cng" not in x.get("fuel", "").lower()]
 
 
-def build_grid(frames: List[Dict], axis: str = "inj", min_ect: int = 80, fuel_opt: str = "all") -> Tuple[List[List[Tuple[int, Optional[float]]]], int]:
+def is_steady_state(frames: List[Dict], idx: int) -> bool:
+    """Tight 4-stage steady-state filter matching OpenECU Diag LogRepository.isSteadyState()."""
+    if idx < 4 or idx >= len(frames):
+        return False
+    f = frames[idx]
+    for k in range(idx - 4, idx + 1):
+        x = frames[k]
+        if (not x["closed_loop"]) or x["dfco"] or x["wot"] or x.get("tip_in", False):
+            return False
+    win4 = frames[idx - 3:idx + 1]
+    if (max(x["load_pct"] for x in win4) - min(x["load_pct"] for x in win4)) > 4:
+        return False
+    if (max(x["map_kpa"] for x in win4) - min(x["map_kpa"] for x in win4)) > 4:
+        return False
+    if (max(x["tps_pct"] for x in win4) - min(x["tps_pct"] for x in win4)) > 3.5:
+        return False
+    dr1 = f["rpm"] - frames[idx - 1]["rpm"]
+    dr2 = frames[idx - 1]["rpm"] - frames[idx - 2]["rpm"]
+    if abs(dr1) > 260 or abs(dr1 - dr2) > 120:
+        return False
+    if f["rpm"] > 1100 and (f["tps_pct"] < 2.5 or f["map_kpa"] <= 24):
+        return False
+    return True
+
+
+def build_grid(frames: List[Dict], axis: str = "inj", min_ect: int = 80, fuel_opt: str = "all",
+               untrimmed: bool = True, exclude_evap: bool = True, steady_only: bool = True,
+               min_n: int = 5) -> Tuple[List[List[Tuple[int, Optional[float]]]], int]:
     """
-    Build flipped Landi Renzo Omegas grid:
+    Build flipped Landi Renzo Omegas median grid:
       Rows (Y) = Inj ms (10) or MAP kPa (10)
       Cols (X) = RPM (12)
     """
-    frames = filter_by_fuel(frames, fuel_opt)
     y_centers = INJ_CENTERS if axis == "inj" else MAP_CENTERS
-    sums = [[0.0] * len(RPM_CENTERS) for _ in y_centers]
-    cnts = [[0] * len(RPM_CENTERS) for _ in y_centers]
+    buckets: List[List[List[float]]] = [[[] for _ in RPM_CENTERS] for _ in y_centers]
     kept = 0
+    fopt = (fuel_opt or "all").lower()
 
-    for fr in frames:
-        if fr["ect_c"] < min_ect or not fr["closed_loop"] or fr["dfco"] or fr["rpm"] < 550:
+    for idx, fr in enumerate(frames):
+        if fopt == "cng" and "cng" not in fr.get("fuel", "").lower():
+            continue
+        if fopt == "petrol" and "cng" in fr.get("fuel", "").lower():
+            continue
+        if fr["ect_c"] < min_ect or not fr["closed_loop"] or fr["dfco"] or fr["wot"] or fr["rpm"] < 550:
+            continue
+        if exclude_evap and fr["evap_flow"] > 0:
+            continue
+        if steady_only and not is_steady_state(frames, idx):
             continue
         kept += 1
         c = nearest_idx(fr["rpm"], RPM_CENTERS)
-        y_val = fr["inj_ms"] if axis == "inj" else fr["map_kpa"]
+        y_val = (fr["base_inj_ms"] if untrimmed else fr["inj_ms"]) if axis == "inj" else fr["map_kpa"]
         if (axis == "inj" and y_val < 1.2) or (axis == "map" and y_val < 18):
             continue
         r = nearest_idx(y_val, y_centers)
-        cnts[r][c] += 1
-        sums[r][c] += (fr["stft"] + fr["ltft"])
+        buckets[r][c].append(fr["stft"] + fr["ltft"])
 
     grid = []
     for r in range(len(y_centers)):
         row = []
         for c in range(len(RPM_CENTERS)):
-            n = cnts[r][c]
-            row.append((n, round(sums[r][c] / n, 1) if n > 0 else None))
+            vals = buckets[r][c]
+            n = len(vals)
+            row.append((n, round(statistics.median(vals), 1) if n >= min_n else None))
         grid.append(row)
     return grid, kept
 
@@ -265,16 +301,25 @@ def cmd_summary(args):
 
 def cmd_map(args):
     _, frames = load_log(args.log, args.deadtime, args.full_load)
-    grid, kept = build_grid(frames, args.axis, args.min_ect, args.fuel)
-    print_grid(grid, args.axis, f"{os.path.basename(args.log)} [{args.fuel.upper()}] | {kept}/{len(frames)} frames (ECT >= {args.min_ect}C)")
+    grid, kept = build_grid(
+        frames, args.axis, args.min_ect, args.fuel,
+        untrimmed=not args.trimmed, exclude_evap=not args.all_evap,
+        steady_only=not args.raw, min_n=args.min_n
+    )
+    flags = f"{'Untrim' if not args.trimmed else 'Trim'},{'EVAP=0' if not args.all_evap else 'AllEVAP'},{'Steady' if not args.raw else 'Raw'},MinN={args.min_n}"
+    print_grid(grid, args.axis, f"{os.path.basename(args.log)} [{args.fuel.upper()}] | {kept}/{len(frames)} frames (ECT>={args.min_ect}C, {flags})")
 
 
 def cmd_diff(args):
     same = os.path.abspath(args.petrol) == os.path.abspath(args.cng)
     _, pf = load_log(args.petrol, args.deadtime, args.full_load)
     _, cf = load_log(args.cng, args.deadtime, args.full_load)
-    pg, pk = build_grid(pf, args.axis, args.min_ect, "petrol" if same else "all")
-    cg, ck = build_grid(cf, args.axis, args.min_ect, "cng" if same else "all")
+    pg, pk = build_grid(pf, args.axis, args.min_ect, "petrol" if same else "all",
+                        untrimmed=not args.trimmed, exclude_evap=not args.all_evap,
+                        steady_only=not args.raw, min_n=args.min_n)
+    cg, ck = build_grid(cf, args.axis, args.min_ect, "cng" if same else "all",
+                        untrimmed=not args.trimmed, exclude_evap=not args.all_evap,
+                        steady_only=not args.raw, min_n=args.min_n)
     diff = []
     for r in range(len(pg)):
         row = []
@@ -308,8 +353,12 @@ def cmd_export_csv(args):
 def main():
     p = argparse.ArgumentParser(description="OpenECU Diag — Python Post-Processing Toolkit")
     p.add_argument("--min-ect", type=int, default=80, help="Exclude frames with ECT < min-ect (default 80)")
+    p.add_argument("--min-n", type=int, default=5, help="Minimum samples per cell (default 5)")
     p.add_argument("--deadtime", type=float, default=0.70, help="Injector deadtime ms (default 0.70)")
     p.add_argument("--full-load", type=float, default=11.5, help="100%% load fuel pulsewidth ms (default 11.5)")
+    p.add_argument("--trimmed", action="store_true", help="Bin by trimmed injMs instead of untrimmed base injMs")
+    p.add_argument("--all-evap", action="store_true", help="Include EVAP-active frames (default excludes EVAP>0)")
+    p.add_argument("--raw", action="store_true", help="Disable steady-state filter")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s1 = sub.add_parser("summary", help="Print diagnostic summary of a log")
@@ -326,7 +375,6 @@ def main():
     s3.add_argument("petrol")
     s3.add_argument("cng")
     s3.add_argument("--axis", choices=["inj", "map"], default="inj")
-    s3.add_argument("--min-n", type=int, default=3)
     s3.set_defaults(func=cmd_diff)
 
     s4 = sub.add_parser("export-csv", help="Decode raw 119B 21 01 log into full human-readable CSV")
