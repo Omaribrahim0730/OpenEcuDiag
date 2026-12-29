@@ -87,13 +87,24 @@ public class DiagForegroundService extends Service {
     private volatile TelemetryFrame latestFrame = null;
     private volatile CylinderBalance latestBalance = null;
 
-    // Rolling cylinder balance stats
+    // Rolling cylinder balance stats + 12,000-frame history (~50 min @ 4Hz) + misfire event log
+    private static final int MAX_BAL_HISTORY = 12000;
+    private static final int MAX_BAL_EVENTS = 200;
+    // Firing order 1-3-4-2 -> follower index of [Cyl1(0), Cyl2(1), Cyl3(2), Cyl4(3)]
+    private static final int[] FIRING_FOLLOWER = {2, 0, 3, 1};
     private final Object balLock = new Object();
     private int balFrames = 0;
+    private long balSeq = 0;
+    private int balResetEpoch = 1;
     private double[] balDevSum = new double[4];
     private double[] balDevMax = new double[4];
-    private int[] balSpikes200 = new int[4];
-    private int[] balSpikes400 = new int[4];
+    private double[] balPctSum = new double[4];
+    private double[] balPctMax = new double[4];
+    private int[] balMildCnt = new int[4];  // > 0.6% slow (RPM-adaptive!)
+    private int[] balMissCnt = new int[4];  // > 1.5% slow (RPM-adaptive!)
+    private long[] lastEventMs = new long[4];
+    private final ArrayList<CylinderBalance> balHistory = new ArrayList<>(512);
+    private final ArrayList<JSONObject> balEvents = new ArrayList<>(64);
 
     // Flipped live heatmaps: [10 MAP/Inj rows][12 RPM cols] storing lists for median, spread & per-cell rka
     private final Object hmLock = new Object();
@@ -277,9 +288,6 @@ public class DiagForegroundService extends Service {
                     stopForeground(true);
                     return;
                 }
-                if (targetMode == Mode.CYL_BALANCE) {
-                    resetCylinderBalanceStats();
-                }
                 if (targetMode == Mode.LOGGING) {
                     closeLogWriter();
                     activeLogName = "";
@@ -304,13 +312,59 @@ public class DiagForegroundService extends Service {
     public void resetCylinderBalanceStats() {
         synchronized (balLock) {
             balFrames = 0;
+            balSeq = 0;
+            balResetEpoch++;
+            balHistory.clear();
+            balEvents.clear();
+            latestBalance = null;
             for (int i = 0; i < 4; i++) {
                 balDevSum[i] = 0;
                 balDevMax[i] = 0;
-                balSpikes200[i] = 0;
-                balSpikes400[i] = 0;
+                balPctSum[i] = 0;
+                balPctMax[i] = 0;
+                balMildCnt[i] = 0;
+                balMissCnt[i] = 0;
+                lastEventMs[i] = 0;
             }
         }
+    }
+
+    public JSONObject getBalanceHistorySince(long afterSeq) {
+        JSONObject out = new JSONObject();
+        try {
+            synchronized (balLock) {
+                out.put("epoch", balResetEpoch);
+                out.put("total", balHistory.size());
+                out.put("latestSeq", balSeq);
+                JSONArray arr = new JSONArray();
+                int startIdx = 0;
+                if (afterSeq > 0 && !balHistory.isEmpty()) {
+                    long firstSeq = balHistory.get(0).seq;
+                    if (afterSeq >= firstSeq) {
+                        startIdx = (int) Math.min(balHistory.size(), (afterSeq - firstSeq) + 1);
+                    }
+                }
+                for (int i = startIdx; i < balHistory.size(); i++) {
+                    CylinderBalance cb = balHistory.get(i);
+                    if (cb.seq > afterSeq) arr.put(cb.toCompactArray());
+                }
+                out.put("frames", arr);
+                JSONArray evs = new JSONArray();
+                for (int i = balEvents.size() - 1; i >= Math.max(0, balEvents.size() - 50); i--) {
+                    evs.put(balEvents.get(i));
+                }
+                out.put("events", evs);
+            }
+        } catch (Throwable ignored) {}
+        return out;
+    }
+
+    public String saveBalanceCsv() {
+        List<CylinderBalance> copy;
+        synchronized (balLock) {
+            copy = new ArrayList<>(balHistory);
+        }
+        return logRepo.saveBalanceCsv(copy, activeCar, activeFuel, activeNote);
     }
 
     public void resetLiveHeatmap() {
@@ -520,17 +574,52 @@ public class DiagForegroundService extends Service {
                     }
                     CylinderBalance cb = prof.pollCylinderBalance(elm);
                     if (cb != null) {
-                        latestBalance = cb;
                         lastGoodFrameMs = cb.tsMs;
                         consecutiveErr = 0;
                         winCount++;
                         synchronized (balLock) {
+                            cb.seq = ++balSeq;
+                            latestBalance = cb;
                             balFrames++;
+                            if (balHistory.size() >= MAX_BAL_HISTORY) {
+                                balHistory.remove(0);
+                            }
+                            balHistory.add(cb);
+
+                            int worstCyl = -1;
+                            double worstPct = 0.0;
                             for (int i = 0; i < 4; i++) {
                                 balDevSum[i] += cb.devUs[i];
                                 if (cb.devUs[i] > balDevMax[i]) balDevMax[i] = cb.devUs[i];
-                                if (cb.devUs[i] > 200) balSpikes200[i]++;
-                                if (cb.devUs[i] > 400) balSpikes400[i]++;
+                                balPctSum[i] += cb.devPct[i];
+                                if (cb.devPct[i] > balPctMax[i]) balPctMax[i] = cb.devPct[i];
+                                if (cb.devPct[i] > 0.6) balMildCnt[i]++;
+                                if (cb.devPct[i] > 1.5) balMissCnt[i]++;
+                                if (cb.devPct[i] > worstPct) {
+                                    worstPct = cb.devPct[i];
+                                    worstCyl = i;
+                                }
+                            }
+                            // Firing-order aware (1-3-4-2) primary misfire event detection (RPM-adaptive >= 1.2%)
+                            if (worstCyl >= 0 && worstPct >= 1.2 && cb.approxRpm >= 450) {
+                                if (cb.tsMs - lastEventMs[worstCyl] >= 750) {
+                                    lastEventMs[worstCyl] = cb.tsMs;
+                                    int fol = FIRING_FOLLOWER[worstCyl];
+                                    boolean carryOver = cb.devPct[fol] >= 0.30;
+                                    try {
+                                        JSONObject ev = new JSONObject();
+                                        ev.put("seq", cb.seq);
+                                        ev.put("ts", cb.tsMs);
+                                        ev.put("cyl", worstCyl + 1);
+                                        ev.put("pct", Math.round(worstPct * 100.0) / 100.0);
+                                        ev.put("us", Math.round(cb.devUs[worstCyl]));
+                                        ev.put("rpm", cb.approxRpm);
+                                        ev.put("severity", worstPct >= 1.5 ? "MISS" : "DIP");
+                                        ev.put("follower", carryOver ? (fol + 1) : 0);
+                                        if (balEvents.size() >= MAX_BAL_EVENTS) balEvents.remove(0);
+                                        balEvents.add(ev);
+                                    } catch (Throwable ignored) {}
+                                }
                             }
                         }
                         statusText = String.format(Locale.US, "21 02 Live (%.1f Hz | %d RPM)", currentHz, cb.approxRpm);
@@ -743,17 +832,26 @@ public class DiagForegroundService extends Service {
             synchronized (balLock) {
                 JSONObject bs = new JSONObject();
                 bs.put("n", balFrames);
-                JSONArray avg = new JSONArray(), mx = new JSONArray(), s2 = new JSONArray(), s4 = new JSONArray();
+                bs.put("epoch", balResetEpoch);
+                bs.put("latestSeq", balSeq);
+                bs.put("eventCount", balEvents.size());
+                JSONArray avg = new JSONArray(), mx = new JSONArray();
+                JSONArray avgP = new JSONArray(), mxP = new JSONArray();
+                JSONArray mild = new JSONArray(), miss = new JSONArray();
                 for (int i = 0; i < 4; i++) {
                     avg.put(balFrames > 0 ? Math.round(balDevSum[i] / balFrames) : 0);
                     mx.put(Math.round(balDevMax[i]));
-                    s2.put(balSpikes200[i]);
-                    s4.put(balSpikes400[i]);
+                    avgP.put(balFrames > 0 ? Math.round((balPctSum[i] / balFrames) * 100.0) / 100.0 : 0.0);
+                    mxP.put(Math.round(balPctMax[i] * 100.0) / 100.0);
+                    mild.put(balMildCnt[i]);
+                    miss.put(balMissCnt[i]);
                 }
                 bs.put("avgUs", avg);
                 bs.put("maxUs", mx);
-                bs.put("gt200", s2);
-                bs.put("gt400", s4);
+                bs.put("avgPct", avgP);
+                bs.put("maxPct", mxP);
+                bs.put("mild", mild);
+                bs.put("miss", miss);
                 j.put("balanceStats", bs);
             }
 

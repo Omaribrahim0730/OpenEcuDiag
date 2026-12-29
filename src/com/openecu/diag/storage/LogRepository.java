@@ -2,6 +2,7 @@ package com.openecu.diag.storage;
 
 import android.content.Context;
 import android.os.Environment;
+import com.openecu.diag.model.CylinderBalance;
 import com.openecu.diag.model.TelemetryFrame;
 import com.openecu.diag.profiles.BoschMe797CheryA21Profile;
 import com.openecu.diag.profiles.GenericObd2Profile;
@@ -185,6 +186,53 @@ public class LogRepository {
             throw new IOException("Header write failed: " + t.getMessage(), t);
         }
         return w;
+    }
+
+    /**
+     * Export captured 21 02 Cylinder Balance history to a crash-safe CSV in CheryA21_Logs/.
+     */
+    public String saveBalanceCsv(List<CylinderBalance> frames, String car, String fuel, String note) {
+        if (frames == null || frames.isEmpty()) return "Error: No 21 02 frames captured yet";
+        try {
+            File dir = getLogDir();
+            Date now = new Date();
+            String stamp = new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(now);
+            String dateStr = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(now);
+            String timeStr = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(now);
+            String safeCar = sanitize(car == null || car.isEmpty() ? "CarA" : car);
+            String safeFuel = sanitize(fuel == null || fuel.isEmpty() ? "Petrol" : fuel);
+            File f = new File(dir, stamp + "_" + safeCar + "_" + safeFuel + "_2102.csv");
+
+            SimpleDateFormat tf = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US);
+            long t0 = frames.get(0).tsMs;
+            try (FileOutputStream fos = new FileOutputStream(f, false);
+                 PrintWriter pw = new PrintWriter(new OutputStreamWriter(fos, StandardCharsets.UTF_8))) {
+                JSONObject meta = new JSONObject();
+                meta.put("car", car != null ? car : "Car A");
+                meta.put("fuel", fuel != null ? fuel : "Petrol");
+                meta.put("type", "2102_balance");
+                meta.put("note", note != null ? note : "");
+                meta.put("date", dateStr);
+                meta.put("startTime", timeStr);
+                meta.put("frames", frames.size());
+                pw.println("# META " + meta.toString());
+                pw.println("# DATE " + dateStr);
+                pw.println("time,elapsed_s,rpm,mean_us,c1_us,c2_us,c3_us,c4_us,c1_pct,c2_pct,c3_pct,c4_pct,raw_2102_hex");
+                for (CylinderBalance cb : frames) {
+                    double el = Math.max(0.0, (cb.tsMs - t0) / 1000.0);
+                    pw.printf(Locale.US, "%s,%.3f,%d,%d,%d,%d,%d,%d,%.2f,%.2f,%.2f,%.2f,%s%n",
+                            tf.format(new Date(cb.tsMs)), el, cb.approxRpm, Math.round(cb.meanUs),
+                            cb.cylUs[0], cb.cylUs[1], cb.cylUs[2], cb.cylUs[3],
+                            cb.devPct[0], cb.devPct[1], cb.devPct[2], cb.devPct[3],
+                            cb.rawHex != null ? cb.rawHex : "");
+                }
+                pw.flush();
+                try { fos.getFD().sync(); } catch (Throwable ignored) {}
+            }
+            return "OK:" + f.getName();
+        } catch (Throwable t) {
+            return "Error: " + t.getMessage();
+        }
     }
 
     public JSONArray listLogs(String query, String fuelFilter) {

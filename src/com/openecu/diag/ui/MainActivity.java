@@ -293,6 +293,24 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String getBalanceHistory(long afterSeq) {
+            try {
+                if (bound && service != null) return service.getBalanceHistorySince(afterSeq).toString();
+            } catch (Throwable ignored) {}
+            return "{\"epoch\":1,\"total\":0,\"latestSeq\":0,\"frames\":[],\"events\":[]}";
+        }
+
+        @JavascriptInterface
+        public String saveBalanceCsv() {
+            try {
+                if (bound && service != null) return service.saveBalanceCsv();
+            } catch (Throwable t) {
+                return "Error: " + t.getMessage();
+            }
+            return "Error: Service not ready";
+        }
+
+        @JavascriptInterface
         public void resetLiveHeatmap() {
             try { if (bound && service != null) service.resetLiveHeatmap(); } catch (Throwable ignored) {}
         }
