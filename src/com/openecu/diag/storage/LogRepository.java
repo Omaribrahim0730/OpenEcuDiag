@@ -761,7 +761,7 @@ public class LogRepository {
                 out.put("error", "Log contains 0 valid frames");
                 return out;
             }
-            int limit = Math.max(200, Math.min(4000, maxPts));
+            int limit = Math.max(200, Math.min(12000, maxPts));
             int step = Math.max(1, (int) Math.ceil(frames.size() / (double) limit));
             JSONArray arr = new JSONArray();
             for (int i = 0; i < frames.size(); i += step) {

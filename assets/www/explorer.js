@@ -35,15 +35,16 @@
   function s16(hi, lo) { const v = (hi << 8) | lo; return v >= 32768 ? v - 65536 : v; }
   function s8(v) { return v >= 128 ? v - 256 : v; }
 
-  // Nice human-readable axis bounds so Y-ticks are clean round numbers (never ugly 17.382)
-  function niceBounds(mn, mx, isFlag) {
+  // Nice human-readable axis bounds targeting ~6-8 major ticks (fine, crisp engineering grid!)
+  function niceBounds(mn, mx, isFlag, targetTicks) {
     if (isFlag) return { min: 0, max: 1, ticks: [0, 1] };
-    if (!isFinite(mn) || !isFinite(mx)) return { min: 0, max: 10, ticks: [0, 2.5, 5, 7.5, 10] };
+    if (!isFinite(mn) || !isFinite(mx)) return { min: 0, max: 10, ticks: [0, 2, 4, 6, 8, 10] };
     if (Math.abs(mx - mn) < 1e-6) {
       const pad = Math.abs(mn) > 10 ? Math.abs(mn) * 0.1 : 1;
       mn -= pad; mx += pad;
     }
-    const rawStep = (mx - mn) / 4;
+    const divs = targetTicks || 7;
+    const rawStep = (mx - mn) / divs;
     const pow = Math.pow(10, Math.floor(Math.log10(rawStep)));
     const frac = rawStep / pow;
     const niceFrac = frac <= 1 ? 1 : (frac <= 2 ? 2 : (frac <= 2.5 ? 2.5 : (frac <= 5 ? 5 : 10)));
@@ -51,10 +52,15 @@
     const nMin = Math.floor(mn / step) * step;
     const nMax = Math.ceil(mx / step) * step;
     const ticks = [];
-    for (let v = nMin; v <= nMax + step * 0.001 && ticks.length < 12; v += step) {
+    for (let v = nMin; v <= nMax + step * 0.001 && ticks.length < 16; v += step) {
       ticks.push(Math.round(v * 10000) / 10000);
     }
-    return { min: nMin, max: Math.max(nMin + step, nMax), ticks };
+    return { min: nMin, max: Math.max(nMin + step, nMax), ticks, step };
+  }
+
+  function axisTitle(p) {
+    const nm = p.short || p.name.split(' (')[0];
+    return (p.unit && p.unit !== nm) ? (nm + ' (' + p.unit + ')') : nm;
   }
 
   const PARAMS = [
@@ -363,7 +369,7 @@
     document.getElementById('pxListBody').innerHTML = '<div class="sub" style="padding:20px;text-align:center;">Loading 119-byte log frames...</div>';
     setTimeout(() => {
       try {
-        const res = JSON.parse(getBridge().loadLogSeries(filename, 3500));
+        const res = JSON.parse(getBridge().loadLogSeries(filename, 8000));
         if (res.error) {
           document.getElementById('pxListBody').innerHTML = `<div class="c-red" style="padding:14px;">${escH(res.error)}</div>`;
           return;
@@ -557,7 +563,7 @@
   function updateYLockBtn() {
     const b = document.getElementById('pxYLockBtn');
     if (!b) return;
-    b.textContent = st.yLocked ? 'Y: Lock' : 'Y: Auto';
+    b.textContent = st.yLocked ? 'Y:Lock' : 'Y:Auto';
     b.className = 'btn sm ' + (st.yLocked ? 'accent-tint' : '');
   }
   function updateGraphWinBtns() {
@@ -690,14 +696,8 @@
   function showCursor(row) {
     const box = document.getElementById('pxCursor');
     const tStr = new Date(row.ts).toTimeString().split(' ')[0] + '.' + String(row.ts % 1000).padStart(3, '0');
-    const items = st.plotted.map((id, idx) => {
-      const p = ALL_PARAM_MAP[id];
-      const col = TRACE_COLORS[idx % TRACE_COLORS.length];
-      return `<span style="color:${col}"><b>${escH(p.short || p.name.split(' (')[0])}:</b> ${escH(fmtVal(p, p.get(row)))}</span>`;
-    }).join(' &nbsp;·&nbsp; ');
-    box.style.display = 'block';
-    box.innerHTML = `<div class="row-between"><span><b>${tStr}</b> · <span class="${row.fuel==='CNG'?'c-grn':'c-amb'}">${row.fuel}</span></span>` +
-      `<span style="cursor:pointer;color:var(--mut);" onclick="window.ParamExplorer.clearCursor()">Close</span></div><div style="margin-top:2px;">${items}</div>`;
+    box.style.display = 'inline-flex';
+    box.innerHTML = `<b>${tStr}</b> · <span class="${row.fuel==='CNG'?'c-grn':'c-amb'}">${row.fuel}</span> <span style="opacity:.7;">×</span>`;
     renderGraphLegend();
   }
 
@@ -805,12 +805,12 @@
     const stacked = (st.graphMode === 'STACKED' && chs.length > 1);
     const dualOverlay = (!stacked && chs.length >= 2);
 
-    const padL = Math.round(52 * dpr);
-    const padR = Math.round((dualOverlay ? 50 : 14) * dpr);
-    const padT = Math.round(20 * dpr);
-    const padB = Math.round(24 * dpr);
+    const padL = Math.round(36 * dpr);
+    const padR = Math.round((dualOverlay ? 34 : 8) * dpr);
+    const padT = Math.round(16 * dpr);
+    const padB = Math.round(20 * dpr);
     const pW = W - padL - padR, pH = H - padT - padB;
-    const fPx = Math.round(10 * dpr);
+    const fPx = Math.round(9.5 * dpr);
 
     if (st.rows.length < 2) {
       ctx.fillStyle = '#64748b'; ctx.font = Math.round(12 * dpr) + 'px sans-serif'; ctx.textAlign = 'center';
@@ -849,14 +849,15 @@
       return niceBounds(mn, mx, p.flag);
     }
 
-    // Helper: draw clean vertical time gridlines across a vertical band
+    // Helper: draw fine vertical grid (8 major + 8 minor = 16 vertical divisions!)
     function drawVGrid(topY, botY) {
       ctx.save();
-      ctx.strokeStyle = '#222d3f';
-      ctx.lineWidth = Math.max(1, dpr * 0.65);
-      ctx.setLineDash([3 * dpr, 3 * dpr]);
-      for (let t = 1; t < 4; t++) {
-        const gx = padL + (t / 4) * pW;
+      for (let t = 1; t < 16; t++) {
+        const gx = padL + (t / 16) * pW;
+        const major = (t % 2 === 0);
+        ctx.strokeStyle = major ? '#263347' : '#182130';
+        ctx.lineWidth = Math.max(1, dpr * (major ? 0.7 : 0.5));
+        ctx.setLineDash(major ? [3 * dpr, 3 * dpr] : []);
         ctx.beginPath(); ctx.moveTo(gx, topY); ctx.lineTo(gx, botY); ctx.stroke();
       }
       ctx.restore();
@@ -899,13 +900,19 @@
         ctx.strokeStyle = '#263347'; ctx.lineWidth = Math.max(1, dpr * 0.75);
         ctx.strokeRect(padL, top, pW, laneH);
 
-        // Visible H + V gridlines inside each lane
+        // Fine H + V gridlines inside each stacked lane (4 H subdivisions + 16 V subdivisions)
         drawVGrid(top, bot);
-        const midY = top + laneH * 0.5;
         ctx.save();
-        ctx.strokeStyle = '#222d3f'; ctx.lineWidth = Math.max(1, dpr * 0.65); ctx.setLineDash([3 * dpr, 3 * dpr]);
-        ctx.beginPath(); ctx.moveTo(padL, midY); ctx.lineTo(padL + pW, midY); ctx.stroke();
+        for (let q = 1; q < 4; q++) {
+          const hy = top + (q / 4) * laneH;
+          const major = (q === 2);
+          ctx.strokeStyle = major ? '#263347' : '#182130';
+          ctx.lineWidth = Math.max(1, dpr * (major ? 0.7 : 0.5));
+          ctx.setLineDash(major ? [3 * dpr, 3 * dpr] : []);
+          ctx.beginPath(); ctx.moveTo(padL, hy); ctx.lineTo(padL + pW, hy); ctx.stroke();
+        }
         ctx.restore();
+        const midY = top + laneH * 0.5;
 
         // Zero reference line if 0 is inside range
         if (!p.flag && bnd.min < 0 && bnd.max > 0) {
@@ -928,7 +935,7 @@
         // Lane parameter + unit header
         ctx.fillStyle = col; ctx.textAlign = 'left';
         ctx.font = '600 ' + Math.round(9.5 * dpr) + 'px sans-serif';
-        ctx.fillText((p.short || p.name) + (p.unit ? ' (' + p.unit + ')' : ''), padL + 5 * dpr, top + 11 * dpr);
+        ctx.fillText(axisTitle(p), padL + 5 * dpr, top + 11 * dpr);
 
         // STRICT CLIP to lane box so X-pan never bleeds into Y-axis labels!
         ctx.save();
@@ -955,13 +962,13 @@
 
       // Axis unit headers above Left Y (Ch 1) and Right Y (Ch 2)
       ctx.fillStyle = col0; ctx.textAlign = 'left';
-      ctx.font = '600 ' + Math.round(10 * dpr) + 'px sans-serif';
-      ctx.fillText((p0.short || p0.name) + (p0.unit ? ' (' + p0.unit + ')' : ''), padL, padT - 6 * dpr);
+      ctx.font = '600 ' + Math.round(9.5 * dpr) + 'px sans-serif';
+      ctx.fillText(axisTitle(p0), padL, padT - 4 * dpr);
 
       if (dualOverlay) {
         const p1 = chs[1], col1 = TRACE_COLORS[1];
         ctx.fillStyle = col1; ctx.textAlign = 'right';
-        ctx.fillText((p1.short || p1.name) + (p1.unit ? ' (' + p1.unit + ')' : ''), padL + pW, padT - 6 * dpr);
+        ctx.fillText(axisTitle(p1), padL + pW, padT - 4 * dpr);
       }
 
       ctx.font = fPx + 'px sans-serif';
@@ -970,16 +977,25 @@
         const yy = padT + (1 - (tv - b0.min) / Math.max(1e-6, b0.max - b0.min)) * pH;
         const isZero = (!p0.flag && Math.abs(tv) < 1e-6);
         ctx.save();
-        ctx.strokeStyle = isZero ? '#3b4a61' : '#222d3f';
+        ctx.strokeStyle = isZero ? '#475569' : '#263347';
         ctx.lineWidth = Math.max(1, dpr * (isZero ? 0.95 : 0.65));
         if (!isZero) ctx.setLineDash([3 * dpr, 3 * dpr]);
         ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(padL + pW, yy); ctx.stroke();
         ctx.restore();
 
+        // Subtle minor horizontal subdivision halfway to next tick!
+        if (g + 1 < ticks0.length) {
+          const midTv = (tv + ticks0[g + 1]) * 0.5;
+          const myy = padT + (1 - (midTv - b0.min) / Math.max(1e-6, b0.max - b0.min)) * pH;
+          ctx.strokeStyle = '#182130';
+          ctx.lineWidth = Math.max(1, dpr * 0.5);
+          ctx.beginPath(); ctx.moveTo(padL, myy); ctx.lineTo(padL + pW, myy); ctx.stroke();
+        }
+
         // Left Y label (Channel 1 real values!)
         ctx.fillStyle = dualOverlay ? col0 : '#94a3b8';
         ctx.textAlign = 'right';
-        ctx.fillText(fmtTick(p0, tv), padL - 5 * dpr, yy + 3 * dpr);
+        ctx.fillText(fmtTick(p0, tv), padL - 4 * dpr, yy + 3 * dpr);
       }
 
       // Right Y labels (Channel 2 real values!)
@@ -988,7 +1004,7 @@
         ctx.fillStyle = col1; ctx.textAlign = 'left';
         b1.ticks.forEach(tv => {
           const yy = padT + (1 - (tv - b1.min) / Math.max(1e-6, b1.max - b1.min)) * pH;
-          ctx.fillText(fmtTick(p1, tv), padL + pW + 5 * dpr, yy + 3 * dpr);
+          ctx.fillText(fmtTick(p1, tv), padL + pW + 4 * dpr, yy + 3 * dpr);
         });
       }
 
