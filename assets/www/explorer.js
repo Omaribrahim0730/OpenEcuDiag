@@ -35,27 +35,33 @@
   function s16(hi, lo) { const v = (hi << 8) | lo; return v >= 32768 ? v - 65536 : v; }
   function s8(v) { return v >= 128 ? v - 256 : v; }
 
-  // Nice human-readable axis bounds targeting ~6-8 major ticks (fine, crisp engineering grid!)
+  // Nice human-readable axis bounds targeting clean round steps (never dips below 0 for non-negative signals!)
   function niceBounds(mn, mx, isFlag, targetTicks) {
-    if (isFlag) return { min: 0, max: 1, ticks: [0, 1] };
-    if (!isFinite(mn) || !isFinite(mx)) return { min: 0, max: 10, ticks: [0, 2, 4, 6, 8, 10] };
+    if (isFlag) return { min: 0, max: 1, ticks: [0, 1], step: 1 };
+    if (!isFinite(mn) || !isFinite(mx)) return { min: 0, max: 10, ticks: [0, 2, 4, 6, 8, 10], step: 2 };
+    const nonNeg = (mn >= 0);
     if (Math.abs(mx - mn) < 1e-6) {
-      const pad = Math.abs(mn) > 10 ? Math.abs(mn) * 0.1 : 1;
-      mn -= pad; mx += pad;
+      if (mn === 0) { mn = 0; mx = 2; }
+      else {
+        const pad = Math.abs(mn) > 10 ? Math.abs(mn) * 0.1 : 1;
+        mn = nonNeg ? Math.max(0, mn - pad) : (mn - pad);
+        mx += pad;
+      }
     }
     const divs = targetTicks || 7;
     const rawStep = (mx - mn) / divs;
     const pow = Math.pow(10, Math.floor(Math.log10(rawStep)));
     const frac = rawStep / pow;
-    const niceFrac = frac <= 1 ? 1 : (frac <= 2 ? 2 : (frac <= 2.5 ? 2.5 : (frac <= 5 ? 5 : 10)));
+    const niceFrac = frac <= 1 ? 1 : (frac <= 1.5 ? 1.5 : (frac <= 2 ? 2 : (frac <= 2.5 ? 2.5 : (frac <= 5 ? 5 : 10))));
     const step = niceFrac * pow;
-    const nMin = Math.floor(mn / step) * step;
-    const nMax = Math.ceil(mx / step) * step;
+    let nMin = Math.floor(mn / step) * step;
+    if (nonNeg && nMin < 0) nMin = 0;
+    const nMax = Math.max(nMin + step, Math.ceil(mx / step) * step);
     const ticks = [];
     for (let v = nMin; v <= nMax + step * 0.001 && ticks.length < 16; v += step) {
       ticks.push(Math.round(v * 10000) / 10000);
     }
-    return { min: nMin, max: Math.max(nMin + step, nMax), ticks, step };
+    return { min: nMin, max: ticks[ticks.length - 1] || nMax, ticks, step };
   }
 
   function axisTitle(p) {
@@ -65,15 +71,15 @@
 
   const PARAMS = [
     // --- Fuel & O2 ---
-    { id:'stft',     cat:'Fuel & O2', name:'Short-Term Fuel Trim (STFT)', short:'STFT', unit:'%', dec:1,
+    { id:'stft',     cat:'Fuel & O2', grp:'Fuel Trims (%)', name:'Short-Term Fuel Trim (STFT)', short:'STFT', unit:'%', dec:1,
       get: r => r.b ? (r.b[79] - 128) / 1.28 : r.gen[10] },
-    { id:'ltft',     cat:'Fuel & O2', name:'Long-Term Fuel Trim (LTFT)', short:'LTFT', unit:'%', dec:1,
+    { id:'ltft',     cat:'Fuel & O2', grp:'Fuel Trims (%)', name:'Long-Term Fuel Trim (LTFT)', short:'LTFT', unit:'%', dec:1,
       get: r => r.b ? (r.b[85] - 128) / 1.28 : r.gen[11] },
-    { id:'rka',      cat:'Fuel & O2', name:'Idle Additive Adaptation (rka)', short:'rka', unit:'cnt', dec:0,
+    { id:'rka',      cat:'Fuel & O2', grp:'rka', name:'Idle Additive Adaptation (rka)', short:'rka', unit:'cnt', dec:0,
       get: r => r.b ? s16(r.b[88], r.b[89]) : r.gen[12] },
-    { id:'rka_pct',  cat:'Fuel & O2', name:'Load-Scaled rka Trim', short:'rka %', unit:'%', dec:2,
+    { id:'rka_pct',  cat:'Fuel & O2', grp:'Fuel Trims (%)', name:'Load-Scaled rka Trim', short:'rka %', unit:'%', dec:2,
       get: r => { const rka = r.b ? s16(r.b[88], r.b[89]) : r.gen[12]; const ld = Math.max(10, r.b ? r.b[91] : r.gen[7]); return (rka * 2.34375) / ld; } },
-    { id:'tot_trim', cat:'Fuel & O2', name:'Total Effective Trim (STFT+LTFT+rka)', short:'Tot Trim', unit:'%', dec:1,
+    { id:'tot_trim', cat:'Fuel & O2', grp:'Fuel Trims (%)', name:'Total Effective Trim (STFT+LTFT+rka)', short:'Tot Trim', unit:'%', dec:1,
       get: r => {
         const st = r.b ? (r.b[79] - 128) / 1.28 : r.gen[10];
         const lt = r.b ? (r.b[85] - 128) / 1.28 : r.gen[11];
@@ -81,11 +87,11 @@
         const ld = Math.max(10, r.b ? r.b[91] : r.gen[7]);
         return st + lt + (rka * 2.34375) / ld;
       } },
-    { id:'o2_1',     cat:'Fuel & O2', name:'Upstream O2 Sensor (B1S1)', short:'O2 B1S1', unit:'V', dec:2,
+    { id:'o2_1',     cat:'Fuel & O2', grp:'O2 (V)', name:'Upstream O2 Sensor (B1S1)', short:'O2 B1S1', unit:'V', dec:2,
       get: r => r.b ? r.b[81] * 0.02 : r.gen[13] },
-    { id:'o2_2',     cat:'Fuel & O2', name:'Downstream O2 Sensor (B1S2)', short:'O2 B1S2', unit:'V', dec:2,
+    { id:'o2_2',     cat:'Fuel & O2', grp:'O2 (V)', name:'Downstream O2 Sensor (B1S2)', short:'O2 B1S2', unit:'V', dec:2,
       get: r => r.b ? r.b[82] * 0.02 : 0 },
-    { id:'inj_ms',   cat:'Fuel & O2', name:'Est. Petrol Injection Time', short:'Inj', unit:'ms', dec:2,
+    { id:'inj_ms',   cat:'Fuel & O2', grp:'Inj (ms)', name:'Est. Petrol Injection Time', short:'Inj', unit:'ms', dec:2,
       get: r => {
         const dfco = r.b ? !!(r.b[21] & 8) : false;
         const ld = r.b ? r.b[91] : r.gen[7];
@@ -95,107 +101,107 @@
         const lt = r.b ? (r.b[85] - 128) / 1.28 : r.gen[11];
         return Math.max(o.dead, o.dead + (ld / 100) * o.full * (1 + (st + lt) / 100));
       } },
-    { id:'evap_flow',cat:'Fuel & O2', name:'EVAP Canister Purge Flow', short:'EVAP', unit:'', dec:0,
+    { id:'evap_flow',cat:'Fuel & O2', grp:'EVAP', name:'EVAP Canister Purge Flow', short:'EVAP', unit:'', dec:0,
       get: r => r.b ? r.b[94] : r.gen[17] },
-    { id:'evap_duty',cat:'Fuel & O2', name:'EVAP Purge Valve Duty', short:'EVAP %', unit:'', dec:0,
+    { id:'evap_duty',cat:'Fuel & O2', grp:'EVAP', name:'EVAP Purge Valve Duty', short:'EVAP %', unit:'', dec:0,
       get: r => r.b ? r.b[96] : 0 },
-    { id:'evap_conc',cat:'Fuel & O2', name:'EVAP Vapor Fuel Comp (b[97])', short:'EVAP Conc', unit:'', dec:0,
+    { id:'evap_conc',cat:'Fuel & O2', grp:'EVAP Conc', name:'EVAP Vapor Fuel Comp (b[97])', short:'EVAP Conc', unit:'', dec:0,
       get: r => r.b ? s8(r.b[97]) : 0 },
 
     // --- Air & Load ---
-    { id:'rpm',      cat:'Air & Load', name:'Engine Speed (RPM)', short:'RPM', unit:'RPM', dec:0,
+    { id:'rpm',      cat:'Air & Load', grp:'RPM', name:'Engine Speed (RPM)', short:'RPM', unit:'RPM', dec:0,
       get: r => r.b ? ((r.b[32] << 8) | r.b[33]) / 4 : r.gen[4] },
-    { id:'idle_tgt', cat:'Air & Load', name:'Target Stationary Idle RPM', short:'Idle Tgt', unit:'RPM', dec:0,
+    { id:'idle_tgt', cat:'Air & Load', grp:'RPM', name:'Target Stationary Idle RPM', short:'Idle Tgt', unit:'RPM', dec:0,
       get: r => r.b ? r.b[35] * 10 : 750 },
-    { id:'roll_tgt', cat:'Air & Load', name:'Active / Rolling Idle Target', short:'Roll Tgt', unit:'RPM', dec:0,
+    { id:'roll_tgt', cat:'Air & Load', grp:'RPM', name:'Active / Rolling Idle Target', short:'Roll Tgt', unit:'RPM', dec:0,
       get: r => r.b ? r.b[34] * 10 : 750 },
-    { id:'map',      cat:'Air & Load', name:'Intake Manifold Pressure (MAP)', short:'MAP', unit:'kPa', dec:0,
+    { id:'map',      cat:'Air & Load', grp:'MAP (kPa)', name:'Intake Manifold Pressure (MAP)', short:'MAP', unit:'kPa', dec:0,
       get: r => r.b ? r.b[52] : r.gen[5] },
-    { id:'maf',      cat:'Air & Load', name:'Calculated Air Mass Flow (MAF)', short:'MAF', unit:'kg/h', dec:1,
+    { id:'maf',      cat:'Air & Load', grp:'MAF (kg/h)', name:'Calculated Air Mass Flow (MAF)', short:'MAF', unit:'kg/h', dec:1,
       get: r => r.b ? ((r.b[46] << 8) | r.b[47]) / 10 : r.gen[6] },
-    { id:'load',     cat:'Air & Load', name:'Relative Engine Load (rl)', short:'Load', unit:'%', dec:0,
+    { id:'load',     cat:'Air & Load', grp:'Load (%)', name:'Relative Engine Load (rl)', short:'Load', unit:'%', dec:0,
       get: r => r.b ? r.b[91] : r.gen[7] },
-    { id:'trq_64',   cat:'Air & Load', name:'Indicated Torque / Charge (b[64])', short:'b[64]', unit:'', dec:0,
+    { id:'trq_64',   cat:'Air & Load', grp:'b[64]', name:'Indicated Torque / Charge (b[64])', short:'b[64]', unit:'', dec:0,
       get: r => r.b ? r.b[64] : 0 },
-    { id:'vss',      cat:'Air & Load', name:'Vehicle Speed (VSS)', short:'VSS', unit:'km/h', dec:0,
+    { id:'vss',      cat:'Air & Load', grp:'VSS (km/h)', name:'Vehicle Speed (VSS)', short:'VSS', unit:'km/h', dec:0,
       get: r => r.b ? r.b[36] : r.gen[16] },
-    { id:'accel',    cat:'Air & Load', name:'Vehicle Acceleration (b[37])', short:'Accel', unit:'', dec:0,
+    { id:'accel',    cat:'Air & Load', grp:'Accel', name:'Vehicle Acceleration (b[37])', short:'Accel', unit:'', dec:0,
       get: r => r.b ? s8(r.b[37]) : 0 },
 
     // --- Ignition & Knock ---
-    { id:'ign',      cat:'Ignition & Knock', name:'Ignition Timing Advance', short:'IGN', unit:'°', dec:1,
+    { id:'ign',      cat:'Ignition & Knock', grp:'IGN (°)', name:'Ignition Timing Advance', short:'IGN', unit:'°', dec:1,
       get: r => r.b ? (r.b[66] - 128) * 0.5 : r.gen[14] },
-    { id:'kr1',      cat:'Ignition & Knock', name:'Knock Retard — Cylinder 1', short:'KR1', unit:'°', dec:2,
+    { id:'kr1',      cat:'Ignition & Knock', grp:'Knock (°)', name:'Knock Retard — Cylinder 1', short:'KR1', unit:'°', dec:2,
       get: r => r.b ? r.b[73] * 0.75 : r.gen[18] },
-    { id:'kr2',      cat:'Ignition & Knock', name:'Knock Retard — Cylinder 2', short:'KR2', unit:'°', dec:2,
+    { id:'kr2',      cat:'Ignition & Knock', grp:'Knock (°)', name:'Knock Retard — Cylinder 2', short:'KR2', unit:'°', dec:2,
       get: r => r.b ? r.b[74] * 0.75 : r.gen[19] },
-    { id:'kr3',      cat:'Ignition & Knock', name:'Knock Retard — Cylinder 3', short:'KR3', unit:'°', dec:2,
+    { id:'kr3',      cat:'Ignition & Knock', grp:'Knock (°)', name:'Knock Retard — Cylinder 3', short:'KR3', unit:'°', dec:2,
       get: r => r.b ? r.b[75] * 0.75 : r.gen[20] },
-    { id:'kr4',      cat:'Ignition & Knock', name:'Knock Retard — Cylinder 4', short:'KR4', unit:'°', dec:2,
+    { id:'kr4',      cat:'Ignition & Knock', grp:'Knock (°)', name:'Knock Retard — Cylinder 4', short:'KR4', unit:'°', dec:2,
       get: r => r.b ? r.b[76] * 0.75 : r.gen[21] },
-    { id:'kn_a',     cat:'Ignition & Knock', name:'Knock Noise Reference A', short:'KN Ref A', unit:'', dec:0,
+    { id:'kn_a',     cat:'Ignition & Knock', grp:'Knock Noise', name:'Knock Noise Reference A', short:'KN Ref A', unit:'', dec:0,
       get: r => r.b ? ((r.b[69] << 8) | r.b[70]) : 0 },
-    { id:'kn_b',     cat:'Ignition & Knock', name:'Knock Noise Reference B', short:'KN Ref B', unit:'', dec:0,
+    { id:'kn_b',     cat:'Ignition & Knock', grp:'Knock Noise', name:'Knock Noise Reference B', short:'KN Ref B', unit:'', dec:0,
       get: r => r.b ? ((r.b[71] << 8) | r.b[72]) : 0 },
 
     // --- Throttle & Pedal ---
-    { id:'app',      cat:'Throttle & Pedal', name:'Accelerator Pedal (APP)', short:'APP', unit:'%', dec:1,
+    { id:'app',      cat:'Throttle & Pedal', grp:'Throttle / Pedal (%)', name:'Accelerator Pedal (APP)', short:'APP', unit:'%', dec:1,
       get: r => r.b ? r.b[55] / 2.55 : 0 },
-    { id:'app1_v',   cat:'Throttle & Pedal', name:'Pedal Sensor 1 Voltage', short:'APP1', unit:'V', dec:2,
+    { id:'app1_v',   cat:'Throttle & Pedal', grp:'Pedal/TPS (V)', name:'Pedal Sensor 1 Voltage', short:'APP1', unit:'V', dec:2,
       get: r => r.b ? r.b[53] * (5 / 256) : 0 },
-    { id:'app2_v',   cat:'Throttle & Pedal', name:'Pedal Sensor 2 Voltage', short:'APP2', unit:'V', dec:2,
+    { id:'app2_v',   cat:'Throttle & Pedal', grp:'Pedal/TPS (V)', name:'Pedal Sensor 2 Voltage', short:'APP2', unit:'V', dec:2,
       get: r => r.b ? r.b[54] * (5 / 256) : 0 },
-    { id:'tps',      cat:'Throttle & Pedal', name:'Actual Throttle Position (TPS)', short:'TPS', unit:'%', dec:1,
+    { id:'tps',      cat:'Throttle & Pedal', grp:'Throttle / Pedal (%)', name:'Actual Throttle Position (TPS)', short:'TPS', unit:'%', dec:1,
       get: r => r.b ? r.b[59] / 2.55 : r.gen[15] },
-    { id:'tps_tgt',  cat:'Throttle & Pedal', name:'Target Throttle Position', short:'TPS Tgt', unit:'%', dec:1,
+    { id:'tps_tgt',  cat:'Throttle & Pedal', grp:'Throttle / Pedal (%)', name:'Target Throttle Position', short:'TPS Tgt', unit:'%', dec:1,
       get: r => r.b ? r.b[58] / 2.55 : 0 },
-    { id:'tps1_v',   cat:'Throttle & Pedal', name:'Throttle Sensor 1 Voltage', short:'TPS1', unit:'V', dec:2,
+    { id:'tps1_v',   cat:'Throttle & Pedal', grp:'Pedal/TPS (V)', name:'Throttle Sensor 1 Voltage', short:'TPS1', unit:'V', dec:2,
       get: r => r.b ? r.b[56] * (5 / 256) : 0 },
-    { id:'tps2_v',   cat:'Throttle & Pedal', name:'Throttle Sensor 2 Voltage', short:'TPS2', unit:'V', dec:2,
+    { id:'tps2_v',   cat:'Throttle & Pedal', grp:'Pedal/TPS (V)', name:'Throttle Sensor 2 Voltage', short:'TPS2', unit:'V', dec:2,
       get: r => r.b ? r.b[57] * (5 / 256) : 0 },
-    { id:'etc_pwm',  cat:'Throttle & Pedal', name:'ETC Throttle Actuator PWM', short:'ETC PWM', unit:'', dec:0,
+    { id:'etc_pwm',  cat:'Throttle & Pedal', grp:'ETC PWM', name:'ETC Throttle Actuator PWM', short:'ETC PWM', unit:'', dec:0,
       get: r => r.b ? r.b[60] : 0 },
-    { id:'tba_flg',  cat:'Throttle & Pedal', name:'ETC / Idle Adaptation Flags', short:'TBA Flg', unit:'', dec:0,
+    { id:'tba_flg',  cat:'Throttle & Pedal', grp:'TBA Flg', name:'ETC / Idle Adaptation Flags', short:'TBA Flg', unit:'', dec:0,
       get: r => r.b ? r.b[61] : 0 },
 
     // --- Temps & System ---
-    { id:'ect',      cat:'Temps & System', name:'Engine Coolant Temp (ECT)', short:'ECT', unit:'°C', dec:0,
+    { id:'ect',      cat:'Temps & System', grp:'Temps (°C)', name:'Engine Coolant Temp (ECT)', short:'ECT', unit:'°C', dec:0,
       get: r => r.b ? r.b[39] - 40 : r.gen[8] },
-    { id:'ect_v',    cat:'Temps & System', name:'ECT Sensor Raw Voltage', short:'ECT V', unit:'V', dec:2,
+    { id:'ect_v',    cat:'Temps & System', grp:'Temp ADC (V)', name:'ECT Sensor Raw Voltage', short:'ECT V', unit:'V', dec:2,
       get: r => r.b ? r.b[38] * (5 / 256) : 0 },
-    { id:'iat',      cat:'Temps & System', name:'Intake Air Temp (IAT)', short:'IAT', unit:'°C', dec:0,
+    { id:'iat',      cat:'Temps & System', grp:'Temps (°C)', name:'Intake Air Temp (IAT)', short:'IAT', unit:'°C', dec:0,
       get: r => r.b ? r.b[41] - 40 : r.gen[9] },
-    { id:'iat_v',    cat:'Temps & System', name:'IAT Sensor Raw Voltage', short:'IAT V', unit:'V', dec:2,
+    { id:'iat_v',    cat:'Temps & System', grp:'Temp ADC (V)', name:'IAT Sensor Raw Voltage', short:'IAT V', unit:'V', dec:2,
       get: r => r.b ? r.b[40] * (5 / 256) : 0 },
-    { id:'chg_t',    cat:'Temps & System', name:'Modeled Charge Temp (b[90])', short:'Chg T', unit:'°C', dec:1,
+    { id:'chg_t',    cat:'Temps & System', grp:'Temps (°C)', name:'Modeled Charge Temp (b[90])', short:'Chg T', unit:'°C', dec:1,
       get: r => r.b ? r.b[90] * 0.75 - 48 : 0 },
-    { id:'batt',     cat:'Temps & System', name:'Battery Voltage', short:'Batt', unit:'V', dec:2,
+    { id:'batt',     cat:'Temps & System', grp:'Batt (V)', name:'Battery Voltage', short:'Batt', unit:'V', dec:2,
       get: r => r.b ? r.b[31] * 0.068 : 0 },
-    { id:'odo',      cat:'Temps & System', name:'ECU Internal Odometer', short:'Odo', unit:'km', dec:0,
+    { id:'odo',      cat:'Temps & System', grp:'Odo (km)', name:'ECU Internal Odometer', short:'Odo', unit:'km', dec:0,
       get: r => r.b ? ((r.b[99] << 16) | (r.b[100] << 8) | r.b[101]) : 0 },
-    { id:'run_hrs',  cat:'Temps & System', name:'ECU Engine Run Time', short:'Hours', unit:'hrs', dec:1,
+    { id:'run_hrs',  cat:'Temps & System', grp:'Hours', name:'ECU Engine Run Time', short:'Hours', unit:'hrs', dec:1,
       get: r => r.b ? (((r.b[103] << 16) | (r.b[104] << 8) | r.b[105]) / 60) : 0 },
-    { id:'dtc_cnt',  cat:'Temps & System', name:'Stored DTC Count', short:'DTCs', unit:'', dec:0,
+    { id:'dtc_cnt',  cat:'Temps & System', grp:'DTCs', name:'Stored DTC Count', short:'DTCs', unit:'', dec:0,
       get: r => r.b ? r.b[0] : 0 },
 
     // --- Status Flags ---
-    { id:'f_fan',    cat:'Status Flags', name:'Radiator Cooling Fan', short:'Fan', unit:'', dec:0, flag:true,
+    { id:'f_fan',    cat:'Status Flags', grp:'Flags', name:'Radiator Cooling Fan', short:'Fan', unit:'', dec:0, flag:true,
       get: r => r.b ? (r.b[19] & 1) : (r.gen[23] || 0) },
-    { id:'f_gear',   cat:'Status Flags', name:'Clutch Released / In-Gear', short:'In-Gear', unit:'', dec:0, flag:true,
+    { id:'f_gear',   cat:'Status Flags', grp:'Flags', name:'Clutch Released / In-Gear', short:'In-Gear', unit:'', dec:0, flag:true,
       get: r => r.b ? ((r.b[20] & 0x80) ? 1 : 0) : 0 },
-    { id:'f_idle',   cat:'Status Flags', name:'Idle Switch (Closed Throttle)', short:'Idle Sw', unit:'', dec:0, flag:true,
+    { id:'f_idle',   cat:'Status Flags', grp:'Flags', name:'Idle Switch (Closed Throttle)', short:'Idle Sw', unit:'', dec:0, flag:true,
       get: r => r.b ? (r.b[21] & 1) : 0 },
-    { id:'f_dfco',   cat:'Status Flags', name:'DFCO Overrun Fuel Cut', short:'DFCO', unit:'', dec:0, flag:true,
+    { id:'f_dfco',   cat:'Status Flags', grp:'Flags', name:'DFCO Overrun Fuel Cut', short:'DFCO', unit:'', dec:0, flag:true,
       get: r => r.b ? ((r.b[21] & 8) ? 1 : 0) : 0 },
-    { id:'f_tipin',  cat:'Status Flags', name:'Tip-In Accel Enrichment', short:'Tip-In', unit:'', dec:0, flag:true,
+    { id:'f_tipin',  cat:'Status Flags', grp:'Flags', name:'Tip-In Accel Enrichment', short:'Tip-In', unit:'', dec:0, flag:true,
       get: r => r.b ? ((r.b[21] & 16) ? 1 : 0) : 0 },
-    { id:'f_cl',     cat:'Status Flags', name:'Closed-Loop Lambda Control', short:'CL', unit:'', dec:0, flag:true,
+    { id:'f_cl',     cat:'Status Flags', grp:'Flags', name:'Closed-Loop Lambda Control', short:'CL', unit:'', dec:0, flag:true,
       get: r => r.b ? (r.b[22] & 1) : (r.gen[22] || 0) },
-    { id:'f_wot',    cat:'Status Flags', name:'WOT Full-Load Enrichment', short:'WOT', unit:'', dec:0, flag:true,
+    { id:'f_wot',    cat:'Status Flags', grp:'Flags', name:'WOT Full-Load Enrichment', short:'WOT', unit:'', dec:0, flag:true,
       get: r => r.b ? ((r.b[22] & 16) ? 1 : 0) : 0 },
-    { id:'f_armd',   cat:'Status Flags', name:'Torque Damping Flags (b[23])', short:'ARMD', unit:'', dec:0,
+    { id:'f_armd',   cat:'Status Flags', grp:'ARMD', name:'Torque Damping Flags (b[23])', short:'ARMD', unit:'', dec:0,
       get: r => r.b ? r.b[23] : 0 },
-    { id:'f_stop',   cat:'Status Flags', name:'Engine Stopped (KOEO)', short:'KOEO', unit:'', dec:0, flag:true,
+    { id:'f_stop',   cat:'Status Flags', grp:'Flags', name:'Engine Stopped (KOEO)', short:'KOEO', unit:'', dec:0, flag:true,
       get: r => r.b ? (r.b[26] & 1) : 0 }
   ];
 
@@ -220,7 +226,7 @@
 
   const PRESETS = [
     { name: 'Fuel & O2',       ids: ['stft', 'o2_1', 'evap_flow', 'load'] },
-    { name: 'Knock & Pull',    ids: ['rpm', 'map', 'kr3', 'kr4', 'ign'] },
+    { name: 'Knock & Pull',    ids: ['rpm', 'map', 'kr1', 'kr2', 'kr3', 'kr4'] },
     { name: 'Throttle & Idle', ids: ['rpm', 'tps', 'app', 'map'] },
     { name: 'Cooling',         ids: ['ect', 'iat', 'f_fan', 'rpm'] }
   ];
@@ -238,7 +244,8 @@
     liveLastSeq: 0,
     selected: new Set(),
     plotted: ['stft'],
-    graphMode: 'STACKED',
+    customLane: {},      // optional manual lane override: paramId -> 1..4 (used in GROUPED hybrid mode)
+    graphMode: 'GROUPED',// 'OVERLAY' | 'GROUPED' (Hybrid!) | 'STACKED'
     showConstRaw: false,
     paused: false,
     winSec: 60,
@@ -264,15 +271,23 @@
     return Number(v).toFixed(Math.min(2, p.dec));
   }
 
-  function getGlobalBounds(p) {
-    if (st.globalBounds[p.id]) return st.globalBounds[p.id];
+  function getGlobalRawRange(p) {
+    if (st.globalBounds[p.id + '__raw']) return st.globalBounds[p.id + '__raw'];
     let mn = Infinity, mx = -Infinity;
     for (let i = 0; i < st.rows.length; i++) {
       const v = p.get(st.rows[i]);
       if (v < mn) mn = v;
       if (v > mx) mx = v;
     }
-    const b = niceBounds(mn, mx, p.flag);
+    const r = { min: mn, max: mx };
+    st.globalBounds[p.id + '__raw'] = r;
+    return r;
+  }
+
+  function getGlobalBounds(p) {
+    if (st.globalBounds[p.id]) return st.globalBounds[p.id];
+    const r = getGlobalRawRange(p);
+    const b = niceBounds(r.min, r.max, p.flag);
     st.globalBounds[p.id] = b;
     return b;
   }
@@ -295,13 +310,23 @@
       added = true;
       // Only expand globalBounds monotonically in Live mode (never shrinks/jumps while panning!)
       if (appendLive) {
-        Object.keys(st.globalBounds).forEach(pid => {
-          const p = ALL_PARAM_MAP[pid];
+        Object.keys(st.globalBounds).forEach(k => {
+          if (k.endsWith('__raw')) {
+            const pid = k.slice(0, -5);
+            const p = ALL_PARAM_MAP[pid];
+            if (!p) return;
+            const v = p.get(row);
+            const gr = st.globalBounds[k];
+            if (v < gr.min) gr.min = v;
+            if (v > gr.max) gr.max = v;
+            return;
+          }
+          const p = ALL_PARAM_MAP[k];
           if (!p || p.flag) return;
           const v = p.get(row);
-          const gb = st.globalBounds[pid];
+          const gb = st.globalBounds[k];
           if (v < gb.min || v > gb.max) {
-            st.globalBounds[pid] = niceBounds(Math.min(gb.min, v), Math.max(gb.max, v), false);
+            st.globalBounds[k] = niceBounds(Math.min(gb.min, v), Math.max(gb.max, v), false);
           }
         });
       }
@@ -514,7 +539,7 @@
   function toggleSel(id) {
     if (st.selected.has(id)) st.selected.delete(id);
     else {
-      if (st.selected.size >= 6) { alert('Select up to 6 channels at once for best clarity.'); return; }
+      if (st.selected.size >= 8) { alert('Select up to 8 channels at once.'); return; }
       st.selected.add(id);
     }
     renderListFull();
@@ -532,12 +557,13 @@
   }
 
   function openGraph(ids) {
-    st.plotted = ids.filter(id => ALL_PARAM_MAP[id]).slice(0, 6);
+    st.plotted = ids.filter(id => ALL_PARAM_MAP[id]).slice(0, 8);
     if (!st.plotted.length) st.plotted = ['rpm'];
+    st.customLane = {};
     st.view = 'GRAPH';
     st.cursorSeq = null;
-    // Smart default: Overlay for 1-2 channels (uses crisp real Left/Right Y-axes), Stacked for 3+ channels!
-    st.graphMode = (st.plotted.length <= 2) ? 'OVERLAY' : 'STACKED';
+    // Smart default: Overlay for 1-2 channels, Hybrid Grouped ('GROUPED') for 3+ channels (e.g. RPM + MAP + KR1-4)!
+    st.graphMode = (st.plotted.length <= 2) ? 'OVERLAY' : 'GROUPED';
     if (st.source === 'LOG' && st.rows.length) {
       st.paused = true; st.winSec = 0; st.viewEndTs = st.rows[st.rows.length - 1].ts;
     } else {
@@ -547,7 +573,6 @@
     document.getElementById('pxGraphView').style.display = 'flex';
     document.getElementById('paramExplorer').classList.add('graph-open');
     document.body.classList.add('cinema-land');
-    document.getElementById('pxCursor').style.display = 'none';
     updateGraphModeBtns();
     updateYLockBtn();
     updateGraphWinBtns();
@@ -558,6 +583,8 @@
 
   function updateGraphModeBtns() {
     document.getElementById('pxModeOvl').className = (st.graphMode === 'OVERLAY' ? 'active' : '');
+    const bg = document.getElementById('pxModeGrp');
+    if (bg) bg.className = (st.graphMode === 'GROUPED' ? 'active' : '');
     document.getElementById('pxModeStk').className = (st.graphMode === 'STACKED' ? 'active' : '');
   }
   function updateYLockBtn() {
@@ -589,24 +616,47 @@
     if (lb) lb.style.display = st.paused ? 'inline-flex' : 'none';
   }
 
+  // Build lanes for Hybrid GROUPED mode (auto-groups same family like KR1-4, Trims, Temps, or uses manual L1..L4 overrides)
+  function buildHybridLanes(chs) {
+    const lanes = [];
+    const keyMap = {};
+    chs.forEach((p, idx) => {
+      const col = TRACE_COLORS[idx % TRACE_COLORS.length];
+      const manual = st.customLane[p.id];
+      const key = manual ? ('Lane ' + manual) : (p.grp || axisTitle(p));
+      if (!keyMap[key]) {
+        keyMap[key] = { title: key, items: [] };
+        lanes.push(keyMap[key]);
+      }
+      keyMap[key].items.push({ p, col, idx });
+    });
+    return lanes;
+  }
+
   function renderGraphLegend() {
     const el = document.getElementById('pxGraphLegend');
     if (!el) return;
     const refRow = (st.cursorSeq != null)
       ? st.rows.find(r => r.seq === st.cursorSeq)
       : (st.rows.length ? st.rows[st.rows.length - 1] : null);
-    el.innerHTML = st.plotted.map((id, idx) => {
+
+    let html = '';
+    if (st.cursorSeq != null && refRow) {
+      const tStr = new Date(refRow.ts).toTimeString().split(' ')[0];
+      html += `<span class="pill on" style="cursor:pointer;" onclick="window.ParamExplorer.clearCursor()"><b>${tStr}</b> · <span class="${refRow.fuel==='CNG'?'c-grn':'c-amb'}">${refRow.fuel}</span> ×</span>`;
+    }
+    html += st.plotted.map((id, idx) => {
       const p = ALL_PARAM_MAP[id];
       const col = TRACE_COLORS[idx % TRACE_COLORS.length];
-      const val = refRow ? fmtVal(p, p.get(refRow)) : '--';
-      const gb = st.rows.length ? getGlobalBounds(p) : null;
-      const rng = (gb && !p.flag && st.graphMode === 'OVERLAY' && st.plotted.length > 2)
-        ? ` <span style="font-size:10px;opacity:.65;">[${fmtTick(p, gb.min)}..${fmtTick(p, gb.max)}]</span>` : '';
+      const rawV = refRow ? p.get(refRow) : null;
+      const val = (rawV == null) ? '--' : (p.flag ? (rawV ? 'ON' : 'OFF') : (Number(rawV).toFixed(p.dec) + (p.unit && p.unit !== p.short ? p.unit : '')));
+      const lTag = (st.graphMode === 'GROUPED' && st.customLane[id]) ? ` <span style="opacity:.65;">L${st.customLane[id]}</span>` : '';
       return `<span class="pill" style="border-color:${col}66;background:${col}18;color:var(--txt);cursor:pointer;" onclick="window.ParamExplorer.removePlotted('${id}')">` +
-        `<span style="width:7px;height:7px;border-radius:50%;background:${col};"></span>` +
-        `<span>${escH(p.short || p.name.split(' (')[0])}</span> <b style="color:${col}">${escH(val)}</b>${rng}` +
-        (st.plotted.length > 1 ? ' <span style="opacity:.6;">×</span>' : '') + `</span>`;
+        `<span style="width:6px;height:6px;border-radius:50%;background:${col};"></span>` +
+        `<span>${escH(p.short || p.name.split(' (')[0])}</span> <b style="color:${col}">${escH(val)}</b>${lTag}` +
+        (st.plotted.length > 1 ? ' <span style="opacity:.55;">×</span>' : '') + `</span>`;
     }).join('');
+    el.innerHTML = html;
   }
 
   function initGraphGestures() {
@@ -694,10 +744,6 @@
   }
 
   function showCursor(row) {
-    const box = document.getElementById('pxCursor');
-    const tStr = new Date(row.ts).toTimeString().split(' ')[0] + '.' + String(row.ts % 1000).padStart(3, '0');
-    box.style.display = 'inline-flex';
-    box.innerHTML = `<b>${tStr}</b> · <span class="${row.fuel==='CNG'?'c-grn':'c-amb'}">${row.fuel}</span> <span style="opacity:.7;">×</span>`;
     renderGraphLegend();
   }
 
@@ -802,8 +848,14 @@
     ctx.fillRect(0, 0, W, H);
 
     const chs = st.plotted.map(id => ALL_PARAM_MAP[id]).filter(Boolean);
-    const stacked = (st.graphMode === 'STACKED' && chs.length > 1);
-    const dualOverlay = (!stacked && chs.length >= 2);
+    const multiLane = ((st.graphMode === 'STACKED' || st.graphMode === 'GROUPED') && chs.length > 1);
+    const lanes = multiLane
+      ? (st.graphMode === 'GROUPED'
+          ? buildHybridLanes(chs)
+          : chs.map((p, idx) => ({ title: axisTitle(p), items: [{ p, col: TRACE_COLORS[idx % TRACE_COLORS.length], idx }] })))
+      : null;
+    const useMultiLane = (lanes && lanes.length > 1);
+    const dualOverlay = (!useMultiLane && chs.length >= 2);
 
     const padL = Math.round(36 * dpr);
     const padR = Math.round((dualOverlay ? 34 : 8) * dpr);
@@ -883,65 +935,120 @@
       }
     }
 
-    if (stacked) {
-      const laneGap = Math.round(7 * dpr);
-      const laneH = (pH - laneGap * (chs.length - 1)) / chs.length;
+    if (useMultiLane) {
+      const laneGap = Math.round(6 * dpr);
+      const laneH = (pH - laneGap * (lanes.length - 1)) / lanes.length;
 
-      chs.forEach((p, idx) => {
-        const top = padT + idx * (laneH + laneGap);
+      lanes.forEach((lane, lIdx) => {
+        const top = padT + lIdx * (laneH + laneGap);
         const bot = top + laneH;
-        const col = TRACE_COLORS[idx % TRACE_COLORS.length];
-        const bnd = boundsFor(p);
+        const primary = lane.items[0];
+        const allFlags = lane.items.every(it => it.p.flag);
+
+        // Compute shared Y bounds directly from RAW min/max across all traces in this lane (no double rounding, no negative dip!)
+        let mn = Infinity, mx = -Infinity;
+        if (st.yLocked) {
+          lane.items.forEach(it => {
+            const r = getGlobalRawRange(it.p);
+            if (r.min < mn) mn = r.min;
+            if (r.max > mx) mx = r.max;
+          });
+        } else {
+          lane.items.forEach(it => {
+            for (let i = i0; i < i1; i++) {
+              const v = it.p.get(st.rows[i]);
+              if (v < mn) mn = v;
+              if (v > mx) mx = v;
+            }
+          });
+        }
+        const bnd = niceBounds(mn, mx, allFlags, 4);
         const yOf = v => top + (1 - (v - bnd.min) / Math.max(1e-6, bnd.max - bnd.min)) * laneH;
 
-        // Lane backdrop + crisp frame
+        // Lane backdrop + crisp border
         ctx.fillStyle = '#101621';
         ctx.fillRect(padL, top, pW, laneH);
         ctx.strokeStyle = '#263347'; ctx.lineWidth = Math.max(1, dpr * 0.75);
         ctx.strokeRect(padL, top, pW, laneH);
 
-        // Fine H + V gridlines inside each stacked lane (4 H subdivisions + 16 V subdivisions)
+        // Fine V grid (16 vertical divisions) + Fine H grid aligned to exact nice ticks + halfway minor subdivisions!
         drawVGrid(top, bot);
+        const lTicks = bnd.ticks;
         ctx.save();
-        for (let q = 1; q < 4; q++) {
-          const hy = top + (q / 4) * laneH;
-          const major = (q === 2);
-          ctx.strokeStyle = major ? '#263347' : '#182130';
-          ctx.lineWidth = Math.max(1, dpr * (major ? 0.7 : 0.5));
-          ctx.setLineDash(major ? [3 * dpr, 3 * dpr] : []);
-          ctx.beginPath(); ctx.moveTo(padL, hy); ctx.lineTo(padL + pW, hy); ctx.stroke();
+        for (let g = 0; g < lTicks.length; g++) {
+          const tv = lTicks[g];
+          const hy = yOf(tv);
+          if (g > 0 && g < lTicks.length - 1) {
+            const isZero = (!allFlags && Math.abs(tv) < 1e-6);
+            ctx.strokeStyle = isZero ? '#475569' : '#273449';
+            ctx.lineWidth = Math.max(1, dpr * (isZero ? 0.9 : 0.7));
+            ctx.setLineDash(isZero ? [] : [3 * dpr, 3 * dpr]);
+            ctx.beginPath(); ctx.moveTo(padL, hy); ctx.lineTo(padL + pW, hy); ctx.stroke();
+          }
+          // Minor subdivision halfway to next major tick (doubles horizontal grid density!)
+          if (!allFlags && g + 1 < lTicks.length) {
+            const midY = yOf((tv + lTicks[g + 1]) * 0.5);
+            ctx.strokeStyle = '#182232';
+            ctx.lineWidth = Math.max(1, dpr * 0.5);
+            ctx.setLineDash([]);
+            ctx.beginPath(); ctx.moveTo(padL, midY); ctx.lineTo(padL + pW, midY); ctx.stroke();
+          }
         }
         ctx.restore();
-        const midY = top + laneH * 0.5;
 
-        // Zero reference line if 0 is inside range
-        if (!p.flag && bnd.min < 0 && bnd.max > 0) {
+        // Zero reference line if 0 is strictly inside range and not already on a tick
+        if (!allFlags && bnd.min < 0 && bnd.max > 0 && !lTicks.some(tv => Math.abs(tv) < 1e-6)) {
           const y0 = yOf(0);
-          ctx.strokeStyle = '#3b4a61'; ctx.lineWidth = Math.max(1, dpr * 0.8);
+          ctx.strokeStyle = '#475569'; ctx.lineWidth = Math.max(1, dpr * 0.85);
           ctx.beginPath(); ctx.moveTo(padL, y0); ctx.lineTo(padL + pW, y0); ctx.stroke();
         }
 
-        // Clear real Y-axis labels (max, mid, min)
-        ctx.font = Math.round(9.5 * dpr) + 'px sans-serif'; ctx.textAlign = 'right';
-        ctx.fillStyle = col;
-        ctx.fillText(fmtTick(p, bnd.max), padL - 5 * dpr, top + 9 * dpr);
-        if (!p.flag && laneH >= 48 * dpr) {
-          ctx.fillStyle = '#64748b';
-          ctx.fillText(fmtTick(p, (bnd.min + bnd.max) / 2), padL - 5 * dpr, midY + 3 * dpr);
+        // Exact Y-axis tick labels aligned to the real major gridlines (skip interior ticks if lane is short)
+        ctx.font = Math.round(9 * dpr) + 'px sans-serif'; ctx.textAlign = 'right';
+        const minLabelGap = 20 * dpr;
+        let lastLabelY = -9999;
+        // Draw top (max) first, bottom (min) always, and interior ticks when spacing allows
+        for (let g = lTicks.length - 1; g >= 0; g--) {
+          const tv = lTicks[g];
+          const isTop = (g === lTicks.length - 1);
+          const isBot = (g === 0);
+          const ly = isTop ? (top + 8 * dpr) : (isBot ? (bot - 2 * dpr) : (yOf(tv) + 3 * dpr));
+          if (!isTop && !isBot) {
+            if (Math.abs(ly - lastLabelY) < minLabelGap) continue;
+            if (Math.abs(ly - (bot - 2 * dpr)) < minLabelGap) continue;
+          }
+          ctx.fillStyle = isTop ? (lane.items.length === 1 ? primary.col : '#cbd5e1') : (isBot ? '#94a3b8' : '#7b8ba3');
+          ctx.fillText(fmtTick(primary.p, tv), padL - 4 * dpr, ly);
+          lastLabelY = ly;
         }
-        ctx.fillStyle = '#94a3b8';
-        ctx.fillText(fmtTick(p, bnd.min), padL - 5 * dpr, bot - 2 * dpr);
 
-        // Lane parameter + unit header
-        ctx.fillStyle = col; ctx.textAlign = 'left';
-        ctx.font = '600 ' + Math.round(9.5 * dpr) + 'px sans-serif';
-        ctx.fillText(axisTitle(p), padL + 5 * dpr, top + 11 * dpr);
+        // Lane header showing title + color-coded member names if grouped (e.g., "Knock (°): KR1 · KR2 · KR3 · KR4")
+        ctx.textAlign = 'left';
+        ctx.font = '600 ' + Math.round(9 * dpr) + 'px sans-serif';
+        if (lane.items.length === 1) {
+          ctx.fillStyle = primary.col;
+          ctx.fillText(axisTitle(primary.p), padL + 5 * dpr, top + 10 * dpr);
+        } else {
+          let hx = padL + 5 * dpr;
+          ctx.fillStyle = '#94a3b8';
+          const prefix = lane.title + ': ';
+          ctx.fillText(prefix, hx, top + 10 * dpr);
+          hx += ctx.measureText(prefix).width;
+          lane.items.forEach((it, k) => {
+            ctx.fillStyle = it.col;
+            const seg = (k > 0 ? ' · ' : '') + (it.p.short || it.p.id);
+            ctx.fillText(seg, hx, top + 10 * dpr);
+            hx += ctx.measureText(seg).width;
+          });
+        }
 
-        // STRICT CLIP to lane box so X-pan never bleeds into Y-axis labels!
+        // Strict clip to lane box — zero bleed on X-pan!
         ctx.save();
         ctx.beginPath(); ctx.rect(padL, top, pW, laneH); ctx.clip();
-        drawFuelMarkers(top, bot, idx === 0);
-        drawTrace(ctx, st.rows, i0, i1, p, col, xOf, yOf, pW, dpr);
+        drawFuelMarkers(top, bot, lIdx === 0);
+        lane.items.forEach(it => {
+          drawTrace(ctx, st.rows, i0, i1, it.p, it.col, xOf, yOf, pW, dpr);
+        });
         ctx.restore();
       });
     } else {
@@ -1020,11 +1127,12 @@
       ctx.restore();
     }
 
-    // X-Axis Time Labels
-    ctx.fillStyle = '#94a3b8'; ctx.font = fPx + 'px sans-serif'; ctx.textAlign = 'center';
+    // X-Axis Time Labels (edge-aligned so leftmost/rightmost timestamps never clip!)
+    ctx.fillStyle = '#94a3b8'; ctx.font = fPx + 'px sans-serif';
     for (let t = 0; t <= 4; t++) {
       const ts = st.geom.tStart + (t / 4) * (st.geom.tEnd - st.geom.tStart);
-      ctx.fillText(fTime(ts), padL + (t / 4) * pW, H - Math.round(6 * dpr));
+      ctx.textAlign = (t === 0 ? 'left' : (t === 4 ? 'right' : 'center'));
+      ctx.fillText(fTime(ts), padL + (t / 4) * pW, H - Math.round(5 * dpr));
     }
 
     // Inspection Crosshair
@@ -1053,12 +1161,20 @@
 
   function renderChannelPickerList() {
     const q = (document.getElementById('pxChSearch').value || '').trim().toLowerCase();
-    const list = PARAMS.concat(RAW_PARAMS).filter(p => !q || p.name.toLowerCase().includes(q) || p.id.includes(q));
-    document.getElementById('pxChList').innerHTML = list.slice(0, 80).map(p => {
+    const all = PARAMS.concat(RAW_PARAMS).filter(p => !q || p.name.toLowerCase().includes(q) || p.id.includes(q));
+    // Pin active channels to the top so Auto / L1..L4 lane assignment is 1 tap away!
+    const list = q ? all : all.filter(p => st.plotted.includes(p.id)).concat(all.filter(p => !st.plotted.includes(p.id)));
+    const hint = (!q && st.plotted.length)
+      ? `<div class="sub" style="padding:2px 2px 6px;font-size:10.5px;">Active channels pinned at top — tap <b>Auto / L1–L4</b> to group traces into shared lanes.</div>` : '';
+    document.getElementById('pxChList').innerHTML = hint + list.slice(0, 80).map(p => {
       const on = st.plotted.includes(p.id);
+      const lVal = st.customLane[p.id] ? ('L' + st.customLane[p.id]) : 'Auto';
+      const lBtn = on
+        ? `<span class="px-lane-tag" onclick="event.stopPropagation();window.ParamExplorer.cycleLane('${p.id}')">${lVal}</span>` : '';
       return `<div class="px-row ${on?'sel':''}" onclick="window.ParamExplorer.togglePlotted('${p.id}')">
         <div class="px-chk ${on?'on':''}">${on?'✓':''}</div>
-        <div class="px-main"><div class="px-name">${escH(p.name)}</div><div class="px-rng">${escH(p.cat)}</div></div>
+        <div class="px-main"><div class="px-name">${escH(p.name)}</div><div class="px-rng">${escH(p.cat)}${p.grp?' · '+escH(p.grp):''}</div></div>
+        ${lBtn}
       </div>`;
     }).join('');
   }
@@ -1099,8 +1215,7 @@
     },
     jumpLive: () => {
       st.paused = false; st.cursorSeq = null;
-      document.getElementById('pxCursor').style.display = 'none';
-      updateGraphPauseUi(); drawGraph();
+      updateGraphPauseUi(); renderGraphLegend(); drawGraph();
     },
     onPanSlider: () => {
       if (st.rows.length < 2) return;
@@ -1111,18 +1226,30 @@
       else { st.viewEndTs = (t0 + sp) + v * ((t1 - t0) - sp); st.paused = (v < 0.995); }
       updateGraphPauseUi(); drawGraph();
     },
-    clearCursor: () => { st.cursorSeq = null; document.getElementById('pxCursor').style.display = 'none'; drawGraph(); },
+    clearCursor: () => { st.cursorSeq = null; renderGraphLegend(); drawGraph(); },
     toggleChannelPicker: toggleChannelPicker,
     onChSearch: renderChannelPickerList,
+    cycleLane: id => {
+      const cur = st.customLane[id] || 0;
+      const next = (cur + 1) % 5; // 0=Auto, 1..4=L1..L4
+      if (next === 0) delete st.customLane[id];
+      else st.customLane[id] = next;
+      st.graphMode = 'GROUPED';
+      updateGraphModeBtns();
+      renderChannelPickerList();
+      renderGraphLegend();
+      drawGraph();
+    },
     togglePlotted: id => {
       const i = st.plotted.indexOf(id);
-      if (i >= 0) { if (st.plotted.length > 1) st.plotted.splice(i, 1); }
-      else { if (st.plotted.length >= 6) { alert('Max 6 traces at once.'); return; } st.plotted.push(id); }
+      if (i >= 0) { if (st.plotted.length > 1) { st.plotted.splice(i, 1); delete st.customLane[id]; } }
+      else { if (st.plotted.length >= 8) { alert('Max 8 traces at once.'); return; } st.plotted.push(id); }
       renderChannelPickerList(); drawGraph();
     },
     removePlotted: id => {
       if (st.plotted.length <= 1) return;
       st.plotted = st.plotted.filter(x => x !== id);
+      delete st.customLane[id];
       drawGraph();
     }
   };

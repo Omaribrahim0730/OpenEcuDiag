@@ -187,8 +187,9 @@
   .px-gtoolbar { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; overflow-x: auto; flex-shrink: 0; }
   .px-gtoolbar .seg button { padding: 5px 6px; font-size: 11px; }
   .px-gtoolbar .btn.sm { padding: 5px 7px; font-size: 11px; }
-  .px-legend-bar { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; flex-shrink: 0; }
-  .px-legend-bar .pill { padding: 2.5px 6px; font-size: 10.5px; }
+  .px-legend-bar { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; flex-shrink: 0; }
+  .px-legend-bar .pill { padding: 2px 6px; font-size: 10.5px; line-height: 1.25; }
+  .px-lane-tag { font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 5px; background: var(--accent-bg); border: 1px solid var(--accent-bdr); color: #93c5fd; cursor: pointer; flex-shrink: 0; }
   .px-canvas-box { flex: 1; min-height: 220px; position: relative; touch-action: none; user-select: none; display: flex; }
   .px-canvas-box canvas { width: 100%; height: 100%; border-radius: 6px; }
 
@@ -670,7 +671,8 @@
     <div class="px-gtoolbar">
       <button class="btn sm px-land-back" onclick="window.ParamExplorer.back()">←</button>
       <div class="seg" style="flex:0 0 auto;">
-        <button id="pxModeOvl" class="active" onclick="window.ParamExplorer.setGraphMode('OVERLAY')">Ovl</button>
+        <button id="pxModeOvl" onclick="window.ParamExplorer.setGraphMode('OVERLAY')">Ovl</button>
+        <button id="pxModeGrp" class="active" onclick="window.ParamExplorer.setGraphMode('GROUPED')">Grp</button>
         <button id="pxModeStk" onclick="window.ParamExplorer.setGraphMode('STACKED')">Stk</button>
       </div>
       <button class="btn sm accent-tint" onclick="window.ParamExplorer.toggleChannelPicker()">+Ch</button>
@@ -686,10 +688,7 @@
       </div>
     </div>
 
-    <div class="px-legend-bar">
-      <span id="pxCursor" class="pill on" style="display:none;cursor:pointer;" onclick="window.ParamExplorer.clearCursor()"></span>
-      <div id="pxGraphLegend" class="chip-row" style="gap:4px;flex:1;"></div>
-    </div>
+    <div id="pxGraphLegend" class="px-legend-bar"></div>
 
     <div class="px-canvas-box">
       <canvas id="pxCanvas" width="760" height="320"></canvas>
@@ -708,7 +707,7 @@
 <div id="pxChModal" class="modal-bg">
   <div class="modal" style="max-height:80vh;display:flex;flex-direction:column;">
     <div class="card-hdr">
-      <span class="title">Add / Remove Channels (Max 6)</span>
+      <span class="title">Channels &amp; Lanes (Max 8)</span>
       <button class="btn sm" onclick="window.ParamExplorer.toggleChannelPicker(false)">Done</button>
     </div>
     <input id="pxChSearch" type="text" placeholder="Filter parameters or raw bytes..." oninput="window.ParamExplorer.onChSearch()" style="margin-top:0;margin-bottom:8px;">
