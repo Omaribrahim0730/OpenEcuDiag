@@ -155,7 +155,8 @@ public class MainActivity extends Activity {
                 sp.getInt("minN", 5),
                 sp.getBoolean("untrimmedInj", true),
                 sp.getBoolean("excludeEvap", true),
-                sp.getBoolean("steadyOnly", true)
+                sp.getBoolean("steadyOnly", true),
+                sp.getBoolean("includeRka", true)
         );
     }
 
@@ -261,7 +262,7 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void setMapFilters(int minN, boolean untrimmedInj, boolean excludeEvap, boolean steadyOnly) {
+        public void setMapFilters(int minN, boolean untrimmedInj, boolean excludeEvap, boolean steadyOnly, boolean includeRka) {
             try {
                 if (minN < 1 || minN > 50) minN = 5;
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit()
@@ -269,8 +270,9 @@ public class MainActivity extends Activity {
                         .putBoolean("untrimmedInj", untrimmedInj)
                         .putBoolean("excludeEvap", excludeEvap)
                         .putBoolean("steadyOnly", steadyOnly)
+                        .putBoolean("includeRka", includeRka)
                         .apply();
-                if (bound && service != null) service.setMapFilters(minN, untrimmedInj, excludeEvap, steadyOnly);
+                if (bound && service != null) service.setMapFilters(minN, untrimmedInj, excludeEvap, steadyOnly, includeRka);
             } catch (Throwable ignored) {}
         }
 
@@ -375,15 +377,17 @@ public class MainActivity extends Activity {
             return analyzeLogFiltered(filename, deadtimeMs, fullLoadMs, minEctC, fuelSubset,
                     sp.getBoolean("untrimmedInj", true),
                     sp.getBoolean("excludeEvap", true),
-                    sp.getBoolean("steadyOnly", true));
+                    sp.getBoolean("steadyOnly", true),
+                    sp.getBoolean("includeRka", true));
         }
 
         @JavascriptInterface
         public String analyzeLogFiltered(String filename, double deadtimeMs, double fullLoadMs, int minEctC,
-                                         String fuelSubset, boolean untrimmedInj, boolean excludeEvap, boolean steadyOnly) {
+                                         String fuelSubset, boolean untrimmedInj, boolean excludeEvap,
+                                         boolean steadyOnly, boolean includeRka) {
             try {
                 return repo().analyzeLog(filename, 500, deadtimeMs, fullLoadMs, minEctC, fuelSubset,
-                        untrimmedInj, excludeEvap, steadyOnly).toString();
+                        untrimmedInj, excludeEvap, steadyOnly, includeRka).toString();
             } catch (Throwable t) {
                 return "{\"error\":\"" + esc(t.getMessage()) + "\"}";
             }

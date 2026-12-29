@@ -328,10 +328,11 @@
     </div>
 
     <!-- Accuracy Filter Toggles (Median + Per-Cell rka) -->
-    <div class="row" style="margin-bottom:8px;">
-      <button id="togUntrim" class="btn sm" style="flex:1;" onclick="toggleMapFlag('untrim')">✓ Untrimmed Inj</button>
-      <button id="togEvap" class="btn sm" style="flex:1;" onclick="toggleMapFlag('evap')">✓ EVAP=0 Only</button>
-      <button id="togSteady" class="btn sm" style="flex:1;" onclick="toggleMapFlag('steady')">✓ Steady-State</button>
+    <div class="grid2" style="gap:6px;margin-bottom:8px;">
+      <button id="togUntrim" class="btn sm" onclick="toggleMapFlag('untrim')">✓ Untrimmed Inj</button>
+      <button id="togEvap" class="btn sm" onclick="toggleMapFlag('evap')">✓ EVAP=0 Only</button>
+      <button id="togSteady" class="btn sm" onclick="toggleMapFlag('steady')">✓ Steady-State</button>
+      <button id="togRka" class="btn sm" onclick="toggleMapFlag('rka')">✓ Include rka</button>
     </div>
 
     <details>
@@ -498,7 +499,7 @@ let fuelFilter = 'ALL';
 let hmMode = 'SINGLE'; // 'SINGLE' | 'DIFF' | 'LIVE'
 let hmAxis = 'INJ';    // 'INJ' | 'MAP'
 let singleFuelSub = 'ALL'; // 'ALL' | 'PETROL' | 'CNG'
-let flagUntrim = true, flagNoEvap = true, flagSteady = true;
+let flagUntrim = true, flagNoEvap = true, flagSteady = true, flagIncRka = true;
 let lastRenderedGrid = null, lastRenderedIsDiff = false, lastRenderedIsOm = true;
 let profiles = [];
 let lastAn = null;
@@ -673,6 +674,7 @@ function pollState() {
       if (s.untrimmedInj != null) flagUntrim = !!s.untrimmedInj;
       if (s.excludeEvap != null) flagNoEvap = !!s.excludeEvap;
       if (s.steadyOnly != null) flagSteady = !!s.steadyOnly;
+      if (s.includeRka != null) flagIncRka = !!s.includeRka;
       updateMapFlagButtons();
       updateTtsButtons();
       const po = profiles.find(x => x.id === s.profileId);
@@ -1366,7 +1368,8 @@ function getMapOpts() {
     minN: (!isNaN(minN) && minN >= 1 && minN <= 50) ? minN : 5,
     untrim: flagUntrim,
     noEvap: flagNoEvap,
-    steady: flagSteady
+    steady: flagSteady,
+    incRka: flagIncRka
   };
 }
 
@@ -1374,25 +1377,29 @@ function updateMapFlagButtons() {
   const bu = document.getElementById('togUntrim');
   const be = document.getElementById('togEvap');
   const bs = document.getElementById('togSteady');
+  const br = document.getElementById('togRka');
   bu.className = 'btn sm ' + (flagUntrim ? '' : 'sec');
   be.className = 'btn sm ' + (flagNoEvap ? '' : 'sec');
   bs.className = 'btn sm ' + (flagSteady ? '' : 'sec');
+  br.className = 'btn sm ' + (flagIncRka ? '' : 'sec');
   bu.textContent = (flagUntrim ? '✓ Untrimmed Inj' : 'Trimmed Inj');
   be.textContent = (flagNoEvap ? '✓ EVAP=0 Only' : 'All EVAP');
   bs.textContent = (flagSteady ? '✓ Steady-State' : 'Raw Frames');
+  br.textContent = (flagIncRka ? '✓ Include rka' : 'STFT+LTFT Only');
 }
 
 function toggleMapFlag(which) {
   if (which === 'untrim') flagUntrim = !flagUntrim;
   if (which === 'evap') flagNoEvap = !flagNoEvap;
   if (which === 'steady') flagSteady = !flagSteady;
+  if (which === 'rka') flagIncRka = !flagIncRka;
   updateMapFlagButtons();
   saveMapFilters();
 }
 
 function saveMapFilters() {
   const o = getMapOpts();
-  B.setMapFilters(o.minN, o.untrim, o.noEvap, o.steady);
+  B.setMapFilters(o.minN, o.untrim, o.noEvap, o.steady, o.incRka);
   document.getElementById('cellInspect').style.display = 'none';
   if (hmMode === 'SINGLE') computeSingleMap();
   else if (hmMode === 'DIFF') computeCngDiff();
@@ -1495,7 +1502,7 @@ function computeSingleMap() {
       return;
     }
     const o = getMapOpts();
-    const an = JSON.parse(B.analyzeLogFiltered(name, o.dead, o.full, o.ect, singleFuelSub, o.untrim, o.noEvap, o.steady));
+    const an = JSON.parse(B.analyzeLogFiltered(name, o.dead, o.full, o.ect, singleFuelSub, o.untrim, o.noEvap, o.steady, o.incRka));
     if (an.error) { alert(an.error); return; }
     const isOm = (hmAxis === 'INJ');
     const grid = isOm ? an.omegasHeatmap : an.heatmap;
@@ -1516,8 +1523,8 @@ function computeCngDiff() {
     if (!pName || !cName) return;
     const o = getMapOpts();
     const sameFile = (pName === cName);
-    const pAn = JSON.parse(B.analyzeLogFiltered(pName, o.dead, o.full, o.ect, sameFile ? 'PETROL' : 'ALL', o.untrim, o.noEvap, o.steady));
-    const cAn = JSON.parse(B.analyzeLogFiltered(cName, o.dead, o.full, o.ect, sameFile ? 'CNG' : 'ALL', o.untrim, o.noEvap, o.steady));
+    const pAn = JSON.parse(B.analyzeLogFiltered(pName, o.dead, o.full, o.ect, sameFile ? 'PETROL' : 'ALL', o.untrim, o.noEvap, o.steady, o.incRka));
+    const cAn = JSON.parse(B.analyzeLogFiltered(cName, o.dead, o.full, o.ect, sameFile ? 'CNG' : 'ALL', o.untrim, o.noEvap, o.steady, o.incRka));
     if (pAn.error || cAn.error) { alert(pAn.error || cAn.error); return; }
     const isOm = (hmAxis === 'INJ');
     const pGrid = isOm ? pAn.omegasHeatmap : pAn.heatmap;

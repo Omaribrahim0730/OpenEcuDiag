@@ -50,6 +50,16 @@ public class TelemetryFrame {
         return Math.max(dead, dead + (loadPct / 100.0) * full * trimMul);
     }
 
+    /**
+     * Bosch ME7.9.7 additive idle/low-load adaptation (rka) converted to % of current fuel load.
+     * Empirically verified on Car A across 21 matched (RPM, Load) cells: 0.0234375% (3/128 %) at 100% Load per count.
+     * Negative rka subtracts fuel (forcing STFT higher), so Total Effective Trim = STFT + LTFT + rkaTrimPct.
+     */
+    public static double rkaTrimPct(int rka, int loadPct) {
+        double load = Math.max(10.0, loadPct);
+        return (rka * 2.34375) / load;
+    }
+
     public boolean fanOn;
     public boolean inGear;
     public boolean idleSw;

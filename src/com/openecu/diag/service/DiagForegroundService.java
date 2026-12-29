@@ -81,6 +81,7 @@ public class DiagForegroundService extends Service {
     private volatile boolean untrimmedInj = true;
     private volatile boolean excludeEvap = true;
     private volatile boolean steadyOnly = true;
+    private volatile boolean includeRka = true;
     private volatile long lastTtsHudMs = 0;
     private volatile long lastTtsKnockMs = 0;
 
@@ -253,11 +254,12 @@ public class DiagForegroundService extends Service {
         if (minEct >= 0 && minEct <= 115) this.minEctC = minEct;
     }
 
-    public void setMapFilters(int minNVal, boolean untrimmed, boolean noEvap, boolean steady) {
+    public void setMapFilters(int minNVal, boolean untrimmed, boolean noEvap, boolean steady, boolean incRka) {
         if (minNVal >= 1 && minNVal <= 50) this.minN = minNVal;
         this.untrimmedInj = untrimmed;
         this.excludeEvap = noEvap;
         this.steadyOnly = steady;
+        this.includeRka = incRka;
     }
 
     public double getDeadtimeMs() { return deadtimeMs; }
@@ -721,7 +723,8 @@ public class DiagForegroundService extends Service {
             double injVal = TelemetryFrame.estimateInjMs(
                     fr.loadPct, fr.stftPct, fr.ltftPct, fr.dfco, deadtimeMs, fullLoadMs, untrimmedInj);
             int injRow = LogRepository.findNearestInjBin(injVal);
-            double trim = fr.stftPct + fr.ltftPct;
+            double rkaAdj = includeRka ? TelemetryFrame.rkaTrimPct(fr.rka, fr.loadPct) : 0.0;
+            double trim = fr.stftPct + fr.ltftPct + rkaAdj;
 
             liveHmFilteredSamples++;
             if (fr.rka < liveRkaMin) liveRkaMin = fr.rka;
@@ -819,6 +822,7 @@ public class DiagForegroundService extends Service {
             j.put("untrimmedInj", untrimmedInj);
             j.put("excludeEvap", excludeEvap);
             j.put("steadyOnly", steadyOnly);
+            j.put("includeRka", includeRka);
 
             long ageMs = (lastGoodFrameMs > 0) ? Math.max(0, System.currentTimeMillis() - lastGoodFrameMs) : -1;
             j.put("ageSec", ageMs >= 0 ? Math.round(ageMs / 100.0) / 10.0 : -1);

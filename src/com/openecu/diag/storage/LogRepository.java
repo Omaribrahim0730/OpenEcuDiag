@@ -365,15 +365,20 @@ public class LogRepository {
     }
 
     public JSONObject analyzeLog(String filename, int maxChartPts) {
-        return analyzeLog(filename, maxChartPts, 0.70, 11.5, 80, "ALL", true, true, true);
+        return analyzeLog(filename, maxChartPts, 0.70, 11.5, 80, "ALL", true, true, true, true);
     }
 
     public JSONObject analyzeLog(String filename, int maxChartPts, double deadtimeMs, double fullLoadMs, int minEctC) {
-        return analyzeLog(filename, maxChartPts, deadtimeMs, fullLoadMs, minEctC, "ALL", true, true, true);
+        return analyzeLog(filename, maxChartPts, deadtimeMs, fullLoadMs, minEctC, "ALL", true, true, true, true);
     }
 
     public JSONObject analyzeLog(String filename, int maxChartPts, double deadtimeMs, double fullLoadMs, int minEctC, String fuelSubset) {
-        return analyzeLog(filename, maxChartPts, deadtimeMs, fullLoadMs, minEctC, fuelSubset, true, true, true);
+        return analyzeLog(filename, maxChartPts, deadtimeMs, fullLoadMs, minEctC, fuelSubset, true, true, true, true);
+    }
+
+    public JSONObject analyzeLog(String filename, int maxChartPts, double deadtimeMs, double fullLoadMs,
+                                 int minEctC, String fuelSubset, boolean untrimmedInj, boolean excludeEvap, boolean steadyOnly) {
+        return analyzeLog(filename, maxChartPts, deadtimeMs, fullLoadMs, minEctC, fuelSubset, untrimmedInj, excludeEvap, steadyOnly, true);
     }
 
     /**
@@ -419,7 +424,8 @@ public class LogRepository {
      */
     @SuppressWarnings("unchecked")
     public JSONObject analyzeLog(String filename, int maxChartPts, double deadtimeMs, double fullLoadMs,
-                                 int minEctC, String fuelSubset, boolean untrimmedInj, boolean excludeEvap, boolean steadyOnly) {
+                                 int minEctC, String fuelSubset, boolean untrimmedInj, boolean excludeEvap,
+                                 boolean steadyOnly, boolean includeRka) {
         JSONObject res = new JSONObject();
         File f = safeResolve(filename);
         if (f == null || !f.exists()) {
@@ -564,7 +570,8 @@ public class LogRepository {
                     mapFilteredSamples++;
                     if (fr.rka < mapRkaMin) mapRkaMin = fr.rka;
                     if (fr.rka > mapRkaMax) mapRkaMax = fr.rka;
-                    double totalTrim = fr.stftPct + fr.ltftPct;
+                    double rkaAdj = includeRka ? TelemetryFrame.rkaTrimPct(fr.rka, fr.loadPct) : 0.0;
+                    double totalTrim = fr.stftPct + fr.ltftPct + rkaAdj;
                     int rpmCol = findNearestRpmBin(fr.rpm);
                     int mapRow = findNearestMapBin(fr.mapKpa);
                     if (rpmCol >= 0 && mapRow >= 0) {

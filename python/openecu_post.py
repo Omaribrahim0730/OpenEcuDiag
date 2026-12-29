@@ -213,9 +213,14 @@ def is_steady_state(frames: List[Dict], idx: int) -> bool:
     return True
 
 
+def rka_trim_pct(rka: int, load_pct: int) -> float:
+    """Bosch ME7.9.7 load-scaled rka additive trim (%): 0.0234375% (3/128 %) at 100% Load per count."""
+    return (rka * 2.34375) / max(10.0, float(load_pct))
+
+
 def build_grid(frames: List[Dict], axis: str = "inj", min_ect: int = 80, fuel_opt: str = "all",
                untrimmed: bool = True, exclude_evap: bool = True, steady_only: bool = True,
-               min_n: int = 5) -> Tuple[List[List[Tuple[int, Optional[float]]]], int]:
+               min_n: int = 5, include_rka: bool = True) -> Tuple[List[List[Tuple[int, Optional[float]]]], int]:
     """
     Build flipped Landi Renzo Omegas median grid:
       Rows (Y) = Inj ms (10) or MAP kPa (10)
@@ -243,7 +248,8 @@ def build_grid(frames: List[Dict], axis: str = "inj", min_ect: int = 80, fuel_op
         if (axis == "inj" and y_val < 1.2) or (axis == "map" and y_val < 18):
             continue
         r = nearest_idx(y_val, y_centers)
-        buckets[r][c].append(fr["stft"] + fr["ltft"])
+        rka_adj = rka_trim_pct(fr["rka"], fr["load_pct"]) if include_rka else 0.0
+        buckets[r][c].append(fr["stft"] + fr["ltft"] + rka_adj)
 
     grid = []
     for r in range(len(y_centers)):
@@ -304,9 +310,9 @@ def cmd_map(args):
     grid, kept = build_grid(
         frames, args.axis, args.min_ect, args.fuel,
         untrimmed=not args.trimmed, exclude_evap=not args.all_evap,
-        steady_only=not args.raw, min_n=args.min_n
+        steady_only=not args.raw, min_n=args.min_n, include_rka=not args.no_rka
     )
-    flags = f"{'Untrim' if not args.trimmed else 'Trim'},{'EVAP=0' if not args.all_evap else 'AllEVAP'},{'Steady' if not args.raw else 'Raw'},MinN={args.min_n}"
+    flags = f"{'Untrim' if not args.trimmed else 'Trim'},{'EVAP=0' if not args.all_evap else 'AllEVAP'},{'Steady' if not args.raw else 'Raw'},{'+rka' if not args.no_rka else 'NoRka'},MinN={args.min_n}"
     print_grid(grid, args.axis, f"{os.path.basename(args.log)} [{args.fuel.upper()}] | {kept}/{len(frames)} frames (ECT>={args.min_ect}C, {flags})")
 
 
@@ -316,10 +322,10 @@ def cmd_diff(args):
     _, cf = load_log(args.cng, args.deadtime, args.full_load)
     pg, pk = build_grid(pf, args.axis, args.min_ect, "petrol" if same else "all",
                         untrimmed=not args.trimmed, exclude_evap=not args.all_evap,
-                        steady_only=not args.raw, min_n=args.min_n)
+                        steady_only=not args.raw, min_n=args.min_n, include_rka=not args.no_rka)
     cg, ck = build_grid(cf, args.axis, args.min_ect, "cng" if same else "all",
                         untrimmed=not args.trimmed, exclude_evap=not args.all_evap,
-                        steady_only=not args.raw, min_n=args.min_n)
+                        steady_only=not args.raw, min_n=args.min_n, include_rka=not args.no_rka)
     diff = []
     for r in range(len(pg)):
         row = []
@@ -359,6 +365,7 @@ def main():
     p.add_argument("--trimmed", action="store_true", help="Bin by trimmed injMs instead of untrimmed base injMs")
     p.add_argument("--all-evap", action="store_true", help="Include EVAP-active frames (default excludes EVAP>0)")
     p.add_argument("--raw", action="store_true", help="Disable steady-state filter")
+    p.add_argument("--no-rka", action="store_true", help="Exclude load-scaled rka from total trim")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s1 = sub.add_parser("summary", help="Print diagnostic summary of a log")
