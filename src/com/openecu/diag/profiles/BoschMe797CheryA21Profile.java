@@ -70,7 +70,12 @@ public class BoschMe797CheryA21Profile implements VehicleProfile {
     @Override public boolean supportsDtcClear() { return true; }
     @Override public boolean supportsEcuInfo() { return true; }
 
+    private volatile boolean useFastCount2101 = true;
+    private volatile boolean useFastCount2102 = true;
+
     private void configureElm(ElmTransport elm) throws IOException {
+        useFastCount2101 = true;
+        useFastCount2102 = true;
         elm.sendCommand("ATZ", 3500);
         elm.sendCommand("ATE0", 1500);
         elm.sendCommand("ATL0", 1500);
@@ -80,8 +85,8 @@ public class BoschMe797CheryA21Profile implements VehicleProfile {
         elm.sendCommand("ATSP5", 1500);
         elm.sendCommand("ATSH8111F1", 1500);
         elm.sendCommand("ATWM8111F13E", 1500);
-        elm.sendCommand("ATST64", 1500);
-        elm.sendCommand("ATAT1", 1500);
+        elm.sendCommand("ATST19", 1500);
+        elm.sendCommand("ATAT2", 1500);
     }
 
     @Override
@@ -124,8 +129,15 @@ public class BoschMe797CheryA21Profile implements VehicleProfile {
     @Override
     public TelemetryFrame pollTelemetry(ElmTransport elm, long sessionStartMs) throws IOException {
         long now = System.currentTimeMillis();
-        String r = elm.sendCommand("2101", 1500);
+        String query = useFastCount2101 ? "21011" : "2101";
+        String r = elm.sendFastPoll(query, 1500);
         int idx = r.indexOf("6101");
+        if (idx < 0 && useFastCount2101 && (r.contains("?") || r.contains("ERROR"))) {
+            // Auto-fallback for clones that reject expected-response count digit
+            useFastCount2101 = false;
+            r = elm.sendCommand("2101", 1500);
+            idx = r.indexOf("6101");
+        }
         if (idx < 0 || r.length() - idx < 242) return null;
         String payload = r.substring(idx + 4, idx + 4 + 238); // 119 bytes = 238 hex chars
         return decode2101(payload, now, (now - sessionStartMs) / 1000.0);
@@ -189,8 +201,14 @@ public class BoschMe797CheryA21Profile implements VehicleProfile {
     @Override
     public CylinderBalance pollCylinderBalance(ElmTransport elm) throws IOException {
         long now = System.currentTimeMillis();
-        String r = elm.sendCommand("2102", 1200);
+        String query = useFastCount2102 ? "21021" : "2102";
+        String r = elm.sendFastPoll(query, 1200);
         int idx = r.indexOf("6102");
+        if (idx < 0 && useFastCount2102 && (r.contains("?") || r.contains("ERROR"))) {
+            useFastCount2102 = false;
+            r = elm.sendCommand("2102", 1200);
+            idx = r.indexOf("6102");
+        }
         if (idx < 0 || r.length() - idx < 28) return null;
         String payload = r.substring(idx + 4, idx + 28); // 12 bytes
         try {

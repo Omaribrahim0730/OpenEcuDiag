@@ -95,39 +95,69 @@ public class LogRepository {
     }
 
     /**
-     * Crash-safe atomic line writer with fsync on every line (at ~3 Hz, <2 ms on flash).
+     * Crash-safe atomic line writer with non-blocking async I/O thread so Android FUSE fsync
+     * never stalls the ELM327 polling loop. Writes & flushes every frame immediately and fsyncs
+     * every 1s (plus immediately on headers, # FUEL markers, and close()).
      */
     public static class CrashSafeLogWriter {
         private final File file;
         private FileOutputStream fos;
         private final SimpleDateFormat timeFmt = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US);
-        private boolean closed = false;
+        private final java.util.concurrent.ExecutorService writerExec =
+                java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                    Thread t = new Thread(r, "OpenEcu-LogWriter");
+                    t.setDaemon(true);
+                    return t;
+                });
+        private volatile boolean closed = false;
+        private long lastSyncMs = 0;
 
         public CrashSafeLogWriter(File file) throws IOException {
             this.file = file;
             this.fos = new FileOutputStream(file, true);
+            this.lastSyncMs = System.currentTimeMillis();
         }
 
         public File getFile() { return file; }
 
-        public synchronized void writeRawLine(String line) throws IOException {
-            if (closed || fos == null) return;
+        private void writeInternal(String line, boolean forceSync) throws IOException {
+            if (fos == null) return;
             byte[] data = (line + "\n").getBytes(StandardCharsets.UTF_8);
             fos.write(data);
             fos.flush();
-            try { fos.getFD().sync(); } catch (Throwable ignored) {}
+            long now = System.currentTimeMillis();
+            if (forceSync || (now - lastSyncMs >= 1000)) {
+                lastSyncMs = now;
+                try { fos.getFD().sync(); } catch (Throwable ignored) {}
+            }
         }
 
-        public synchronized void writeFuelMarker(long tsMs, String fuel) throws IOException {
-            if (closed || fos == null || fuel == null) return;
-            String hhmmss = timeFmt.format(new Date(tsMs));
-            writeRawLine("# FUEL " + hhmmss + " " + fuel.trim());
+        public synchronized void writeRawLine(String line) throws IOException {
+            if (closed || fos == null) return;
+            writeInternal(line, true);
         }
 
-        public synchronized void writeFrame(TelemetryFrame f) throws IOException {
-            if (closed || fos == null || f == null) return;
-            String hhmmss = timeFmt.format(new Date(f.tsMs));
-            String line;
+        private String fmtTime(long tsMs) {
+            synchronized (timeFmt) {
+                return timeFmt.format(new Date(tsMs));
+            }
+        }
+
+        public void writeFuelMarker(long tsMs, String fuel) throws IOException {
+            if (closed || fuel == null) return;
+            final String line = "# FUEL " + fmtTime(tsMs) + " " + fuel.trim();
+            writerExec.execute(() -> {
+                synchronized (CrashSafeLogWriter.this) {
+                    if (closed) return;
+                    try { writeInternal(line, true); } catch (Throwable ignored) {}
+                }
+            });
+        }
+
+        public void writeFrame(TelemetryFrame f) throws IOException {
+            if (closed || f == null) return;
+            final String hhmmss = fmtTime(f.tsMs);
+            final String line;
             if (f.rawHex != null && f.rawHex.length() >= 212) {
                 line = String.format(Locale.US, "%s,%.3f,%s", hhmmss, f.elapsedSec, f.rawHex);
             } else {
@@ -137,17 +167,27 @@ public class LogRepository {
                         f.stftPct, f.ltftPct, f.rka, f.o2V, f.ignDeg, f.tpsPct, f.vssKmh, f.evapFlow,
                         f.krDeg[0], f.krDeg[1], f.krDeg[2], f.krDeg[3], f.closedLoop ? 1 : 0, f.fanOn ? 1 : 0);
             }
-            writeRawLine(line);
+            writerExec.execute(() -> {
+                synchronized (CrashSafeLogWriter.this) {
+                    if (closed) return;
+                    try { writeInternal(line, false); } catch (Throwable ignored) {}
+                }
+            });
         }
 
-        public synchronized void close() {
+        public void close() {
             if (closed) return;
-            closed = true;
-            if (fos != null) {
-                try { fos.flush(); } catch (Throwable ignored) {}
-                try { fos.getFD().sync(); } catch (Throwable ignored) {}
-                try { fos.close(); } catch (Throwable ignored) {}
-                fos = null;
+            writerExec.shutdown();
+            try { writerExec.awaitTermination(2500, java.util.concurrent.TimeUnit.MILLISECONDS); }
+            catch (InterruptedException ignored) {}
+            synchronized (this) {
+                closed = true;
+                if (fos != null) {
+                    try { fos.flush(); } catch (Throwable ignored) {}
+                    try { fos.getFD().sync(); } catch (Throwable ignored) {}
+                    try { fos.close(); } catch (Throwable ignored) {}
+                    fos = null;
+                }
             }
         }
     }

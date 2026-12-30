@@ -17,9 +17,14 @@ public class ElmTransport {
     private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
 
     private final Object ioLock = new Object();
+    private final Object rxLock = new Object();
+    private final StringBuilder rxBuf = new StringBuilder(512);
     private volatile BluetoothSocket socket;
     private volatile InputStream in;
     private volatile OutputStream out;
+    private volatile Thread rxThread;
+    private volatile IOException rxErr;
+    private volatile String lastSentCmd = null;
     private volatile String connectedMac = "";
     private volatile boolean connected = false;
 
@@ -74,56 +79,117 @@ public class ElmTransport {
             this.in = s.getInputStream();
             this.out = s.getOutputStream();
             this.connectedMac = mac.trim().toUpperCase();
+            this.rxErr = null;
+            this.lastSentCmd = null;
+            synchronized (rxLock) {
+                rxBuf.setLength(0);
+            }
             this.connected = true;
+            startRxThread(this.in);
         }
     }
 
+    private void startRxThread(final InputStream stream) {
+        Thread t = new Thread(() -> {
+            byte[] buf = new byte[512];
+            try {
+                while (connected && this.in == stream) {
+                    int n = stream.read(buf); // Zero-sleep kernel-blocking read!
+                    if (n < 0) {
+                        synchronized (rxLock) {
+                            if (this.in == stream) {
+                                rxErr = new IOException("Socket closed by peer");
+                                rxLock.notifyAll();
+                            }
+                        }
+                        break;
+                    }
+                    if (n > 0) {
+                        String chunk = new String(buf, 0, n, StandardCharsets.US_ASCII);
+                        synchronized (rxLock) {
+                            if (this.in == stream) {
+                                if (rxBuf.length() > 4096) rxBuf.setLength(0);
+                                rxBuf.append(chunk);
+                                rxLock.notifyAll();
+                            }
+                        }
+                    }
+                }
+            } catch (IOException e) {
+                synchronized (rxLock) {
+                    if (this.in == stream && connected) {
+                        rxErr = e;
+                        rxLock.notifyAll();
+                    }
+                }
+            }
+        }, "OpenEcu-ElmRx");
+        t.setDaemon(true);
+        t.setPriority(Thread.MAX_PRIORITY - 1);
+        this.rxThread = t;
+        t.start();
+    }
+
     /**
-     * Send an AT or OBD command and read until ELM prompt '>' or timeoutMs.
-     * Returns raw string with CR/LF/prompt stripped (spaces optional via stripSpaces).
+     * Send an AT or OBD command and wait with zero polling sleep until ELM prompt '>' or timeoutMs.
+     * When allowRepeat is true and cmd matches the previous command, sends a single '\r' (ELM repeat).
      */
-    public String sendCommand(String cmd, int timeoutMs, boolean stripSpaces) throws IOException {
+    public String sendCommand(String cmd, int timeoutMs, boolean stripSpaces, boolean allowRepeat) throws IOException {
         synchronized (ioLock) {
             if (!isConnected() || in == null || out == null) {
                 throw new IOException("ELM327 not connected");
             }
             try {
-                // Drain any stale bytes waiting in RX buffer
-                while (in.available() > 0) {
-                    int skipped = in.read();
-                    if (skipped < 0) break;
+                String wireCmd = (allowRepeat && cmd != null && cmd.equals(lastSentCmd)) ? "" : cmd;
+                synchronized (rxLock) {
+                    if (rxErr != null) {
+                        IOException err = rxErr;
+                        if (isFatalSocketError(err)) closeInternal();
+                        throw err;
+                    }
+                    rxBuf.setLength(0);
                 }
-                out.write((cmd + "\r").getBytes(StandardCharsets.US_ASCII));
+
+                out.write((wireCmd + "\r").getBytes(StandardCharsets.US_ASCII));
                 out.flush();
 
-                StringBuilder sb = new StringBuilder(320);
                 long deadline = System.currentTimeMillis() + Math.max(200, timeoutMs);
-                byte[] buf = new byte[512];
-                while (System.currentTimeMillis() < deadline) {
-                    if (Thread.currentThread().isInterrupted()) {
-                        throw new IOException("Command interrupted");
-                    }
-                    int avail = in.available();
-                    if (avail > 0) {
-                        int n = in.read(buf, 0, Math.min(avail, buf.length));
-                        if (n < 0) throw new IOException("Socket closed by peer");
-                        if (n > 0) {
-                            sb.append(new String(buf, 0, n, StandardCharsets.US_ASCII));
-                            if (sb.indexOf(">") >= 0) break;
+                String raw;
+                synchronized (rxLock) {
+                    while (rxBuf.indexOf(">") < 0) {
+                        if (rxErr != null) {
+                            IOException err = rxErr;
+                            if (isFatalSocketError(err)) closeInternal();
+                            throw err;
                         }
-                    } else {
+                        if (Thread.currentThread().isInterrupted()) {
+                            throw new IOException("Command interrupted");
+                        }
+                        long rem = deadline - System.currentTimeMillis();
+                        if (rem <= 0) break;
                         try {
-                            Thread.sleep(5);
+                            rxLock.wait(rem);
                         } catch (InterruptedException ie) {
                             Thread.currentThread().interrupt();
                             throw new IOException("Interrupted waiting for ELM", ie);
                         }
                     }
+                    raw = rxBuf.toString();
+                    rxBuf.setLength(0);
                 }
-                String res = sb.toString().replace("\r", "").replace("\n", "").replace(">", "");
+
+                boolean gotPrompt = raw.indexOf('>') >= 0;
+                if (gotPrompt && cmd != null && !cmd.isEmpty() && !cmd.startsWith("AT")) {
+                    lastSentCmd = cmd;
+                } else if (!gotPrompt || (cmd != null && cmd.startsWith("AT"))) {
+                    lastSentCmd = null;
+                }
+
+                String res = raw.replace("\r", "").replace("\n", "").replace(">", "");
                 if (stripSpaces) res = res.replace(" ", "");
                 return res.trim();
             } catch (IOException e) {
+                lastSentCmd = null;
                 if (isFatalSocketError(e)) {
                     closeInternal();
                 }
@@ -132,8 +198,17 @@ public class ElmTransport {
         }
     }
 
+    public String sendCommand(String cmd, int timeoutMs, boolean stripSpaces) throws IOException {
+        return sendCommand(cmd, timeoutMs, stripSpaces, false);
+    }
+
     public String sendCommand(String cmd, int timeoutMs) throws IOException {
-        return sendCommand(cmd, timeoutMs, true);
+        return sendCommand(cmd, timeoutMs, true, false);
+    }
+
+    /** Fast poll helper: uses ELM '\r' repeat when polling the same PID consecutively. */
+    public String sendFastPoll(String cmd, int timeoutMs) throws IOException {
+        return sendCommand(cmd, timeoutMs, true, true);
     }
 
     public boolean pingElm() {
@@ -177,12 +252,20 @@ public class ElmTransport {
 
     private void closeInternal() {
         connected = false;
+        lastSentCmd = null;
         safeClose(in);
         safeClose(out);
         safeClose(socket);
         in = null;
         out = null;
         socket = null;
+        Thread t = rxThread;
+        rxThread = null;
+        if (t != null) t.interrupt();
+        synchronized (rxLock) {
+            rxBuf.setLength(0);
+            rxLock.notifyAll();
+        }
     }
 
     private static boolean isFatalSocketError(IOException e) {
