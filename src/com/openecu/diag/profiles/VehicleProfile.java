@@ -49,8 +49,9 @@ public interface VehicleProfile {
     /** Read ECU identification strings (SW, HW, date, car match, odometer, etc.). */
     Map<String, String> readEcuInfo(ElmTransport elm) throws IOException;
 
-    /** Run a KOEO actuator test (e.g. KWP2000 30 xx). Returns status message. */
-    default String runActuatorTest(ElmTransport elm, String actuatorId) throws IOException {
+    /** Run a KOEO actuator test (e.g. KWP2000 30 xx) for durationSec seconds. Returns status message. */
+    default String runActuatorTest(ElmTransport elm, String actuatorId, int durationSec,
+                                   java.util.concurrent.atomic.AtomicBoolean cancelFlag) throws IOException {
         throw new IOException("Actuator tests not supported on " + getDisplayName());
     }
 }

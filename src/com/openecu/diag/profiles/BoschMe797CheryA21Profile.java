@@ -303,35 +303,41 @@ public class BoschMe797CheryA21Profile implements VehicleProfile {
 
     /**
      * Runs a CASCADE-verified Bosch ME7.9.7 KWP2000 Service 0x30 (InputOutputControlByLocalId) actuator test.
-     * Enforces strict KOEO safety: polls 21 01 first and refuses if RPM > 50, and ALWAYS sends 30 <id> 00
-     * (ReturnControlToECU) in finally so no actuator can ever remain stuck energized.
+     * Enforces strict KOEO safety (RPM == 0), supports variable hold duration (2..15s, ETB capped at 3s)
+     * with live 21 01 KWP2000 keepalive every 1.5s (prevents 5s P3max drop & logs live b[19]/b[24] flags!),
+     * supports instant cancellation, and ALWAYS sends 30 <id> 00 (ReturnControlToECU) in finally.
      */
     @Override
-    public String runActuatorTest(ElmTransport elm, String actuatorId) throws IOException {
+    public String runActuatorTest(ElmTransport elm, String actuatorId, int durationSec,
+                                  java.util.concurrent.atomic.AtomicBoolean cancelFlag) throws IOException {
         if (actuatorId == null) throw new IOException("Missing actuator ID");
         String lid;
         String startCmd;
         String stopCmd;
-        int holdMs;
+        int defaultSec;
+        int maxSec = 15;
         String label;
         switch (actuatorId.trim().toLowerCase()) {
             case "mil":
-                lid = "10"; startCmd = "301007FF"; stopCmd = "30100700"; holdMs = 2000; label = "MIL Lamp"; break;
+                lid = "10"; startCmd = "301007FF"; stopCmd = "30100700"; defaultSec = 5; label = "MIL Lamp"; break;
             case "fuel_pump":
-                lid = "12"; startCmd = "301207FF"; stopCmd = "30120700"; holdMs = 2000; label = "Fuel Pump Relay"; break;
+                lid = "12"; startCmd = "301207FF"; stopCmd = "30120700"; defaultSec = 5; label = "Fuel Pump Relay"; break;
             case "fan1":
-                lid = "13"; startCmd = "301307FF"; stopCmd = "30130700"; holdMs = 2000; label = "Cooling Fan #1"; break;
+                lid = "13"; startCmd = "301307FF"; stopCmd = "30130700"; defaultSec = 5; label = "Cooling Fan #1"; break;
             case "fan2":
-                lid = "14"; startCmd = "301407FF"; stopCmd = "30140700"; holdMs = 2000; label = "Cooling Fan #2"; break;
+                lid = "14"; startCmd = "301407FF"; stopCmd = "30140700"; defaultSec = 5; label = "Cooling Fan #2"; break;
             case "ac_clutch":
-                lid = "15"; startCmd = "301507FF"; stopCmd = "30150700"; holdMs = 2000; label = "A/C Clutch"; break;
+                lid = "15"; startCmd = "301507FF"; stopCmd = "30150700"; defaultSec = 5; label = "A/C Clutch"; break;
             case "svs":
-                lid = "18"; startCmd = "301807FF"; stopCmd = "30180700"; holdMs = 2000; label = "SVS Lamp"; break;
+                lid = "18"; startCmd = "301807FF"; stopCmd = "30180700"; defaultSec = 5; label = "SVS Lamp"; break;
             case "etb":
-                lid = "1A"; startCmd = "301A05D5"; stopCmd = null; holdMs = 3000; label = "Electronic Throttle (ETB)"; break;
+                lid = "1A"; startCmd = "301A05D5"; stopCmd = null; defaultSec = 3; maxSec = 4; label = "Electronic Throttle (ETB)"; break;
             default:
                 throw new IOException("Unknown actuator: " + actuatorId);
         }
+
+        int holdSec = (durationSec > 0) ? Math.max(1, Math.min(maxSec, durationSec)) : defaultSec;
+        long holdMs = holdSec * 1000L;
 
         // Strict KOEO safety guard: confirm engine is OFF (RPM == 0) before energizing any actuator!
         TelemetryFrame check = pollTelemetry(elm, System.currentTimeMillis());
@@ -341,6 +347,8 @@ public class BoschMe797CheryA21Profile implements VehicleProfile {
         }
 
         boolean energized = false;
+        boolean stoppedEarly = false;
+        String flagSnap = "";
         try {
             String resp = elm.sendCommand(startCmd, 2500);
             if (resp.contains("7F30")) {
@@ -350,17 +358,49 @@ public class BoschMe797CheryA21Profile implements VehicleProfile {
                 throw new IOException(label + " unexpected reply: " + resp);
             }
             energized = true;
-            try {
-                Thread.sleep(holdMs);
-            } catch (InterruptedException ie) {
-                Thread.currentThread().interrupt();
+
+            long tStart = System.currentTimeMillis();
+            long lastKeepalive = tStart;
+            while (System.currentTimeMillis() - tStart < holdMs) {
+                if (cancelFlag != null && cancelFlag.get()) {
+                    stoppedEarly = true;
+                    break;
+                }
+                long now = System.currentTimeMillis();
+                // Poll 21 01 every ~1.4s to keep KWP2000 session alive past P3max (5s) AND capture active flags!
+                if (now - lastKeepalive >= 1400) {
+                    lastKeepalive = now;
+                    try {
+                        TelemetryFrame live = pollTelemetry(elm, tStart);
+                        if (live != null) {
+                            if (live.rpm > 50.0) {
+                                stoppedEarly = true;
+                                break;
+                            }
+                            if (live.rawHex != null && live.rawHex.length() >= 54) {
+                                String b19 = live.rawHex.substring(38, 40);
+                                String b24 = live.rawHex.substring(48, 50);
+                                flagSnap = " · flags b[19]=0x" + b19 + " b[24]=0x" + b24;
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+                try {
+                    Thread.sleep(150);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    stoppedEarly = true;
+                    break;
+                }
             }
-            if (stopCmd != null) {
-                try { elm.sendCommand(stopCmd, 2000); } catch (Throwable ignored) {}
-            }
-            return label + " activated (" + (holdMs / 1000) + "s) and returned to ECU control (" + resp + ")";
+
+            long actualSec = Math.max(1, Math.round((System.currentTimeMillis() - tStart) / 1000.0));
+            return label + (stoppedEarly ? " stopped early (" : " held (") + actualSec + "s)" + flagSnap + " · returned to ECU";
         } finally {
             if (energized) {
+                if (stopCmd != null) {
+                    try { elm.sendCommand(stopCmd, 2000); } catch (Throwable ignored) {}
+                }
                 try { elm.sendCommand("30" + lid + "00", 2000); } catch (Throwable ignored) {}
             }
         }

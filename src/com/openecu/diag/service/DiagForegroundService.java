@@ -132,6 +132,8 @@ public class DiagForegroundService extends Service {
     private volatile JSONObject lastDtcResult = new JSONObject();
     private volatile JSONObject lastEcuInfo = new JSONObject();
     private volatile JSONObject lastActuatorResult = new JSONObject();
+    private final java.util.concurrent.atomic.AtomicBoolean actuatorCancel = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private volatile boolean actuatorActive = false;
     private volatile boolean commandBusy = false;
     private volatile String commandStatus = "";
 
@@ -565,8 +567,13 @@ public class DiagForegroundService extends Service {
         });
     }
 
-    public void triggerActuatorTest(final String profileId, final String actuatorId, final String label) {
+    public void cancelActuatorTest() {
+        actuatorCancel.set(true);
+    }
+
+    public void triggerActuatorTest(final String profileId, final String actuatorId, final String label, final int durationSec) {
         final String niceName = (label != null && !label.trim().isEmpty()) ? label.trim() : actuatorId;
+        final int safeSec = Math.max(1, Math.min(15, durationSec > 0 ? durationSec : 5));
         if (mode == Mode.LOGGING || mode == Mode.CYL_BALANCE) {
             JSONObject out = new JSONObject();
             try {
@@ -578,9 +585,11 @@ public class DiagForegroundService extends Service {
             lastActuatorResult = out;
             return;
         }
-        ensureForeground("Actuator Test: " + niceName + "...");
+        actuatorCancel.set(false);
+        actuatorActive = true;
+        ensureForeground("Actuator Test: " + niceName + " (" + safeSec + "s)...");
         commandBusy = true;
-        commandStatus = "Testing " + niceName + " (KOEO)...";
+        commandStatus = "Testing " + niceName + " (" + safeSec + "s KOEO)...";
         cmdQueue.offer(() -> {
             JSONObject out = new JSONObject();
             try {
@@ -591,7 +600,7 @@ public class DiagForegroundService extends Service {
                     throw new java.io.IOException("Actuator tests not supported on " + target.getDisplayName());
                 }
                 ensureConnectedForProfile(target);
-                String msg = target.runActuatorTest(elm, actuatorId);
+                String msg = target.runActuatorTest(elm, actuatorId, safeSec, actuatorCancel);
                 out.put("ok", true);
                 out.put("message", msg);
             } catch (Throwable t) {
@@ -601,6 +610,7 @@ public class DiagForegroundService extends Service {
                 } catch (Exception ignored) {}
                 currentConnectedProfileId = "";
             } finally {
+                actuatorActive = false;
                 try {
                     if (mode == Mode.IDLE) {
                         ProfileRegistry.get(profileId).closeSession(elm);
@@ -919,6 +929,7 @@ public class DiagForegroundService extends Service {
             j.put("logDir", logRepo.getLogDir().getAbsolutePath());
             j.put("commandBusy", commandBusy);
             j.put("commandStatus", commandStatus);
+            j.put("actuatorActive", actuatorActive);
             j.put("ttsHud", ttsHudEnabled);
             j.put("ttsKnock", ttsKnockAlert);
             j.put("deadtimeMs", deadtimeMs);

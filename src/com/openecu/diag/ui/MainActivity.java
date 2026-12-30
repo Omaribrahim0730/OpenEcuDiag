@@ -373,13 +373,20 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void runActuatorTest(String profileId, String actuatorId, String label) {
+        public void runActuatorTest(String profileId, String actuatorId, String label, int durationSec) {
             try {
                 if (bound && service != null) {
                     syncPrefsToService();
                     ensureServiceStartedForeground();
-                    service.triggerActuatorTest(profileId, actuatorId, label);
+                    service.triggerActuatorTest(profileId, actuatorId, label, durationSec);
                 }
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void cancelActuatorTest() {
+            try {
+                if (bound && service != null) service.cancelActuatorTest();
             } catch (Throwable ignored) {}
         }
 
