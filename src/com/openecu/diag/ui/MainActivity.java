@@ -373,6 +373,17 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void runActuatorTest(String profileId, String actuatorId, String label) {
+            try {
+                if (bound && service != null) {
+                    syncPrefsToService();
+                    ensureServiceStartedForeground();
+                    service.triggerActuatorTest(profileId, actuatorId, label);
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
         public String listLogs(String query, String fuelFilter) {
             try { return repo().listLogs(query, fuelFilter).toString(); } catch (Throwable t) { return "[]"; }
         }

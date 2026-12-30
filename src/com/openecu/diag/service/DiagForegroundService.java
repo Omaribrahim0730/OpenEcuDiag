@@ -131,6 +131,7 @@ public class DiagForegroundService extends Service {
     // One-shot command results
     private volatile JSONObject lastDtcResult = new JSONObject();
     private volatile JSONObject lastEcuInfo = new JSONObject();
+    private volatile JSONObject lastActuatorResult = new JSONObject();
     private volatile boolean commandBusy = false;
     private volatile String commandStatus = "";
 
@@ -564,6 +565,59 @@ public class DiagForegroundService extends Service {
         });
     }
 
+    public void triggerActuatorTest(final String profileId, final String actuatorId, final String label) {
+        final String niceName = (label != null && !label.trim().isEmpty()) ? label.trim() : actuatorId;
+        if (mode == Mode.LOGGING || mode == Mode.CYL_BALANCE) {
+            JSONObject out = new JSONObject();
+            try {
+                out.put("ok", false);
+                out.put("ts", System.currentTimeMillis());
+                out.put("actuator", actuatorId);
+                out.put("message", "Stop active logging / 21 02 scope and turn engine OFF (KOEO) before running " + niceName + ".");
+            } catch (Exception ignored) {}
+            lastActuatorResult = out;
+            return;
+        }
+        ensureForeground("Actuator Test: " + niceName + "...");
+        commandBusy = true;
+        commandStatus = "Testing " + niceName + " (KOEO)...";
+        cmdQueue.offer(() -> {
+            JSONObject out = new JSONObject();
+            try {
+                out.put("ts", System.currentTimeMillis());
+                out.put("actuator", actuatorId);
+                VehicleProfile target = ProfileRegistry.get(profileId);
+                if (!target.supportsActuatorTests()) {
+                    throw new java.io.IOException("Actuator tests not supported on " + target.getDisplayName());
+                }
+                ensureConnectedForProfile(target);
+                String msg = target.runActuatorTest(elm, actuatorId);
+                out.put("ok", true);
+                out.put("message", msg);
+            } catch (Throwable t) {
+                try {
+                    out.put("ok", false);
+                    out.put("message", t.getMessage() != null ? t.getMessage() : "Actuator test failed");
+                } catch (Exception ignored) {}
+                currentConnectedProfileId = "";
+            } finally {
+                try {
+                    if (mode == Mode.IDLE) {
+                        ProfileRegistry.get(profileId).closeSession(elm);
+                        currentConnectedProfileId = "";
+                        elm.close();
+                        statusText = "Stopped";
+                        releaseWakeLock();
+                        stopForeground(true);
+                    }
+                } catch (Throwable ignored) {}
+                lastActuatorResult = out;
+                commandStatus = "";
+                commandBusy = false;
+            }
+        });
+    }
+
     private void ensureConnectedForProfile(VehicleProfile target) throws Exception {
         BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
         BluetoothAdapter adapter = (bm != null) ? bm.getAdapter() : BluetoothAdapter.getDefaultAdapter();
@@ -921,6 +975,7 @@ public class DiagForegroundService extends Service {
 
             j.put("dtcResult", lastDtcResult);
             j.put("ecuInfo", lastEcuInfo);
+            j.put("actuatorResult", lastActuatorResult);
         } catch (Throwable ignored) {}
         return j;
     }

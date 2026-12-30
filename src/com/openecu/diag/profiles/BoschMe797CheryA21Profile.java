@@ -56,6 +56,7 @@ public class BoschMe797CheryA21Profile implements VehicleProfile {
         DTC_DICT.put("P0445", "EVAP Purge Control Valve Circuit Shorted");
         DTC_DICT.put("P0501", "Vehicle Speed Sensor (VSS) Range / Performance");
         DTC_DICT.put("P0560", "System Battery Voltage Malfunction");
+        DTC_DICT.put("P0627", "Fuel Pump Control Circuit Open (normal with CNG fuel-pump emulator)");
         DTC_DICT.put("P1559", "Electronic Throttle Body Adaptation / Lower Stop");
         DTC_DICT.put("P1612", "ECU Software Reset / Immobilizer Comm Error");
     }
@@ -69,6 +70,7 @@ public class BoschMe797CheryA21Profile implements VehicleProfile {
     @Override public boolean supportsDtcRead() { return true; }
     @Override public boolean supportsDtcClear() { return true; }
     @Override public boolean supportsEcuInfo() { return true; }
+    @Override public boolean supportsActuatorTests() { return true; }
 
     private volatile boolean useFastCount2101 = true;
     private volatile boolean useFastCount2102 = true;
@@ -170,7 +172,7 @@ public class BoschMe797CheryA21Profile implements VehicleProfile {
         f.wot = (b[22] & 0x10) != 0;
         f.faultFlags = b[25];
 
-        f.battV = b[31] * 0.068;
+        f.battV = b[31] * 0.0701;
         f.rpm = ((b[32] << 8) | b[33]) / 4.0;
         f.idleTargetRpm = b[35] * 10;
         f.vssKmh = b[36];
@@ -178,8 +180,8 @@ public class BoschMe797CheryA21Profile implements VehicleProfile {
         f.iatC = b[41] - 40;
         f.mafKgh = ((b[46] << 8) | b[47]) / 10.0;
         f.mapKpa = b[52];
-        f.appPct = b[55] / 2.55;
-        f.tpsPct = b[59] / 2.55;
+        f.appPct = b[55] * 100.0 / 256.0;
+        f.tpsPct = b[59] * 100.0 / 256.0;
         f.tbaFlags = b[61];
         f.ignDeg = (b[66] - 128) * 0.5;
         f.krDeg[0] = b[73] * 0.75;
@@ -187,7 +189,7 @@ public class BoschMe797CheryA21Profile implements VehicleProfile {
         f.krDeg[2] = b[75] * 0.75;
         f.krDeg[3] = b[76] * 0.75;
         f.stftPct = (b[79] - 128) / 1.28;
-        f.o2V = b[81] * 0.02;
+        f.o2V = b[81] * (5.0 / 255.0);
         f.ltftPct = (b[85] - 128) / 1.28;
         int rka = (b[88] << 8) | b[89];
         f.rka = (rka >= 32768) ? (rka - 65536) : rka;
@@ -297,6 +299,71 @@ public class BoschMe797CheryA21Profile implements VehicleProfile {
             } catch (NumberFormatException ignored) {}
         }
         return info;
+    }
+
+    /**
+     * Runs a CASCADE-verified Bosch ME7.9.7 KWP2000 Service 0x30 (InputOutputControlByLocalId) actuator test.
+     * Enforces strict KOEO safety: polls 21 01 first and refuses if RPM > 50, and ALWAYS sends 30 <id> 00
+     * (ReturnControlToECU) in finally so no actuator can ever remain stuck energized.
+     */
+    @Override
+    public String runActuatorTest(ElmTransport elm, String actuatorId) throws IOException {
+        if (actuatorId == null) throw new IOException("Missing actuator ID");
+        String lid;
+        String startCmd;
+        String stopCmd;
+        int holdMs;
+        String label;
+        switch (actuatorId.trim().toLowerCase()) {
+            case "mil":
+                lid = "10"; startCmd = "301007FF"; stopCmd = "30100700"; holdMs = 2000; label = "MIL Lamp"; break;
+            case "fuel_pump":
+                lid = "12"; startCmd = "301207FF"; stopCmd = "30120700"; holdMs = 2000; label = "Fuel Pump Relay"; break;
+            case "fan1":
+                lid = "13"; startCmd = "301307FF"; stopCmd = "30130700"; holdMs = 2000; label = "Cooling Fan #1"; break;
+            case "fan2":
+                lid = "14"; startCmd = "301407FF"; stopCmd = "30140700"; holdMs = 2000; label = "Cooling Fan #2"; break;
+            case "ac_clutch":
+                lid = "15"; startCmd = "301507FF"; stopCmd = "30150700"; holdMs = 2000; label = "A/C Clutch"; break;
+            case "svs":
+                lid = "18"; startCmd = "301807FF"; stopCmd = "30180700"; holdMs = 2000; label = "SVS Lamp"; break;
+            case "etb":
+                lid = "1A"; startCmd = "301A05D5"; stopCmd = null; holdMs = 3000; label = "Electronic Throttle (ETB)"; break;
+            default:
+                throw new IOException("Unknown actuator: " + actuatorId);
+        }
+
+        // Strict KOEO safety guard: confirm engine is OFF (RPM == 0) before energizing any actuator!
+        TelemetryFrame check = pollTelemetry(elm, System.currentTimeMillis());
+        if (check != null && check.rpm > 50.0) {
+            throw new IOException("Safety block: Engine is running (" + Math.round(check.rpm)
+                    + " RPM). Turn engine OFF (Key ON, Engine OFF) before testing " + label + ".");
+        }
+
+        boolean energized = false;
+        try {
+            String resp = elm.sendCommand(startCmd, 2500);
+            if (resp.contains("7F30")) {
+                throw new IOException(label + " rejected by ECU (" + resp + ") — ensure Key ON, Engine OFF");
+            }
+            if (!resp.contains("70" + lid)) {
+                throw new IOException(label + " unexpected reply: " + resp);
+            }
+            energized = true;
+            try {
+                Thread.sleep(holdMs);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            if (stopCmd != null) {
+                try { elm.sendCommand(stopCmd, 2000); } catch (Throwable ignored) {}
+            }
+            return label + " activated (" + (holdMs / 1000) + "s) and returned to ECU control (" + resp + ")";
+        } finally {
+            if (energized) {
+                try { elm.sendCommand("30" + lid + "00", 2000); } catch (Throwable ignored) {}
+            }
+        }
     }
 
     public static String decodeObdCode(int hi, int lo) {

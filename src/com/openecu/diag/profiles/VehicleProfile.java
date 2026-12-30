@@ -23,6 +23,7 @@ public interface VehicleProfile {
     boolean supportsDtcRead();
     boolean supportsDtcClear();
     boolean supportsEcuInfo();
+    default boolean supportsActuatorTests() { return false; }
 
     /** Initialize ELM327 protocol parameters and open diagnostic session. Returns status/init summary. */
     String initSession(ElmTransport elm) throws IOException;
@@ -47,4 +48,9 @@ public interface VehicleProfile {
 
     /** Read ECU identification strings (SW, HW, date, car match, odometer, etc.). */
     Map<String, String> readEcuInfo(ElmTransport elm) throws IOException;
+
+    /** Run a KOEO actuator test (e.g. KWP2000 30 xx). Returns status message. */
+    default String runActuatorTest(ElmTransport elm, String actuatorId) throws IOException {
+        throw new IOException("Actuator tests not supported on " + getDisplayName());
+    }
 }
