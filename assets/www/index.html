@@ -359,103 +359,175 @@
 
 <!-- ==================== PAGE 2: CYLINDER BALANCE 21 02 ==================== -->
 <div id="pg-cyl" class="page">
-  <div class="card">
-    <div class="card-hdr">
+  <div class="card" style="padding:10px 12px;">
+    <div class="card-hdr" style="margin-bottom:7px;">
       <span class="title">21 02 Cylinder Scope</span>
       <span id="cylPausePill" class="pill">IDLE</span>
     </div>
-    <div class="row" style="margin-bottom:7px;">
-      <button class="btn start" onclick="startCylMode()">
-        <svg class="ic" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>
-        Start
-      </button>
-      <button id="btnCylPause" class="btn amber" onclick="toggleCylPause()">
-        <svg class="ic" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" fill="currentColor" stroke="none"/></svg>
-        Pause
-      </button>
-      <button id="btnCylStop" class="btn stop-idle" onclick="setMode('IDLE')">
-        <svg class="ic" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor" stroke="none"/></svg>
-        Stop
-      </button>
+
+    <div class="seg" style="margin-bottom:7px;">
+      <button id="cylSrcLive" class="active" onclick="CylScope.setSource('LIVE')">Live ECU</button>
+      <button id="cylSrcSaved" onclick="CylScope.setSource('SAVED')">Saved 2102 Logs</button>
     </div>
-    <div class="row">
-      <button class="btn sm" style="flex:1;" onclick="resetCyl()">
-        <svg class="ic" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
-        Reset
-      </button>
-      <button class="btn sm" style="flex:1;" onclick="saveCylCsv()">
-        <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        Save CSV
-      </button>
-      <button class="btn sm" style="flex:1;" onclick="saveCylSnapshot()">
-        <svg class="ic" viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
-        Baseline
-      </button>
+
+    <!-- LIVE CONTROLS -->
+    <div id="cylLiveControls">
+      <div class="row" style="margin-bottom:6px;">
+        <button class="btn start" onclick="CylScope.startLive()">
+          <svg class="ic" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>
+          Start
+        </button>
+        <button id="btnCylPause" class="btn amber" onclick="CylScope.togglePause()">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" fill="currentColor" stroke="none"/></svg>
+          Pause
+        </button>
+        <button id="btnCylStop" class="btn stop-idle" onclick="setMode('IDLE')">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor" stroke="none"/></svg>
+          Stop
+        </button>
+      </div>
+      <div class="row">
+        <button class="btn sm" style="flex:1;" onclick="CylScope.resetLive()">
+          <svg class="ic" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+          Reset
+        </button>
+        <button class="btn sm" style="flex:1;" onclick="CylScope.saveCsv()">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          Save CSV
+        </button>
+        <button class="btn sm" style="flex:1;" onclick="CylScope.saveBaseline()">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+          Baseline
+        </button>
+      </div>
+    </div>
+
+    <!-- SAVED 2102 LOG LOADER (collapses to 1 sleek bar after load) -->
+    <div id="cylSavedControls" style="display:none;">
+      <div id="cylCompactBar" class="row-between" style="display:none;background:var(--well);border:1px solid var(--bdr);border-radius:8px;padding:6px 9px;gap:8px;">
+        <span id="cylCompactName" style="font-size:11.5px;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;"></span>
+        <button class="btn sm" style="padding:3px 9px;" onclick="CylScope.togglePicker(true)">Files ▾</button>
+      </div>
+      <div id="cylSavedPicker">
+        <div class="row-between" style="margin-bottom:4px;">
+          <span class="sub">Folder: <span style="font-family:monospace;">CheryA21_Logs/2102/</span></span>
+          <button class="btn sm" style="padding:2px 7px;font-size:10.5px;" onclick="CylScope.togglePicker(false)">Hide ▴</button>
+        </div>
+        <select id="selBalLog" style="margin:0 0 6px 0;" onchange="CylScope.loadSelectedBalLog()"></select>
+        <div class="row" style="gap:6px;">
+          <button class="btn sm accent-tint" style="flex:1;" onclick="CylScope.loadSelectedBalLog()">Load</button>
+          <button class="btn sm" onclick="CylScope.refreshBalanceLogs(false)">Refresh</button>
+          <button class="btn sm" onclick="CylScope.saveBaseline()">Baseline</button>
+          <button class="btn sm danger" style="padding:5px 9px;" onclick="CylScope.deleteSelectedBalLog()">
+            <svg class="ic" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+          </button>
+        </div>
+        <div id="cylSavedMeta" class="sub" style="margin-top:5px;"></div>
+      </div>
     </div>
   </div>
 
+  <!-- Auto Diagnostic Verdict Card -->
+  <div id="cylVerdictCard" class="card" style="display:none;padding:10px 12px;">
+    <div id="cylVerdictBody"></div>
+  </div>
+
   <!-- Oscilloscope Card -->
-  <div class="card">
-    <div class="card-hdr">
+  <div class="card" style="padding:10px 11px;">
+    <div class="card-hdr" style="margin-bottom:6px;">
       <span class="title">Waveform</span>
-      <span id="cylScopeMeta" style="font-size:11.5px;color:#93c5fd;font-weight:600;font-variant-numeric:tabular-nums;">0 frames</span>
+      <span id="cylScopeMeta" style="font-size:11px;color:#93c5fd;font-weight:600;font-variant-numeric:tabular-nums;">0 frames</span>
     </div>
 
-    <div class="seg" style="margin-bottom:7px;">
-      <button id="cmPct" class="active" onclick="setCylPlotMode('PCT')">Dev %</button>
-      <button id="cmMs" onclick="setCylPlotMode('MS')">Stroke ms</button>
-      <button id="cmUs" onclick="setCylPlotMode('US')">Dev µs</button>
+    <!-- Layout & Smooth Controls -->
+    <div class="row" style="margin-bottom:6px;gap:6px;">
+      <div class="seg" style="flex:1;">
+        <button id="clLanes" class="active" onclick="CylScope.setLayout('LANES')">4-Lane</button>
+        <button id="clOvl" onclick="CylScope.setLayout('OVERLAY')">Overlay</button>
+      </div>
+      <button id="btnCylSmooth" class="btn sm" style="padding:6px 10px;white-space:nowrap;" onclick="CylScope.toggleSmooth()">Smooth: Off</button>
     </div>
 
-    <div class="chip-row" id="cylLegend" style="margin-bottom:7px;"></div>
-    <div id="cylCursorBox" class="scope-cursor"></div>
+    <!-- Signal Metric Mode -->
+    <div class="seg" style="margin-bottom:6px;">
+      <button id="cmNET" class="active" onclick="CylScope.setPlotMode('NET')">Net %</button>
+      <button id="cmRAW" onclick="CylScope.setPlotMode('RAW')">Raw %</button>
+      <button id="cmDT" onclick="CylScope.setPlotMode('DT')">ΔT Accel</button>
+      <button id="cmMS" onclick="CylScope.setPlotMode('MS')">Stroke ms</button>
+    </div>
+
+    <div class="chip-row" id="cylLegend" style="margin-bottom:6px;"></div>
+
+    <!-- Single-Cycle Colored Firing-Order Inspector (opens on tap / scrub / jump) -->
+    <div id="cylInspectorBox" class="scope-cursor" style="display:none;padding:8px;">
+      <div class="row-between" style="margin-bottom:5px;">
+        <span id="cylInspHdr" style="font-size:11px;font-variant-numeric:tabular-nums;"></span>
+        <button class="btn sm" style="padding:2px 8px;font-size:10.5px;" onclick="CylScope.closeInspector()">Close</button>
+      </div>
+      <div class="sub" style="font-size:9.5px;margin-bottom:3px;">Single-Cycle Firing Strip (1 → 3 → 4 → 2 · prev / selected / next)</div>
+      <canvas id="cylCycleCanvas" width="640" height="172" style="width:100%;height:86px;border-radius:6px;border:1px solid var(--bdr);display:block;margin-bottom:6px;"></canvas>
+      <div id="cylCycleStrip" style="display:flex;gap:3px;align-items:stretch;"></div>
+    </div>
 
     <div class="scope-wrap">
-      <canvas id="cylScope" width="720" height="250" style="height:220px;"></canvas>
+      <canvas id="cylScope" width="720" height="620" style="height:310px;"></canvas>
     </div>
 
     <!-- Resizable X-Axis Controls -->
-    <div class="row" style="margin-top:8px;gap:5px;">
-      <button class="btn sm" onclick="zoomCyl(0.65)" style="width:32px;padding:6px 0;">+</button>
-      <button class="btn sm" onclick="zoomCyl(1.55)" style="width:32px;padding:6px 0;">−</button>
+    <div class="row" style="margin-top:7px;gap:5px;">
+      <button class="btn sm" onclick="CylScope.zoom(0.65)" style="width:30px;padding:6px 0;">+</button>
+      <button class="btn sm" onclick="CylScope.zoom(1.55)" style="width:30px;padding:6px 0;">−</button>
       <div class="seg" style="flex:1;">
-        <button id="cw10" onclick="setCylWindow(10)">10s</button>
-        <button id="cw30" class="active" onclick="setCylWindow(30)">30s</button>
-        <button id="cw60" onclick="setCylWindow(60)">1m</button>
-        <button id="cw300" onclick="setCylWindow(300)">5m</button>
-        <button id="cwAll" onclick="setCylWindow(0)">All</button>
+        <button id="cw10" onclick="CylScope.setWindow(10)">10s</button>
+        <button id="cw30" class="active" onclick="CylScope.setWindow(30)">30s</button>
+        <button id="cw60" onclick="CylScope.setWindow(60)">1m</button>
+        <button id="cw300" onclick="CylScope.setWindow(300)">5m</button>
+        <button id="cwAll" onclick="CylScope.setWindow(0)">All</button>
       </div>
     </div>
 
     <div class="row" style="margin-top:6px;">
-      <span id="cylRangeTxt" class="sub" style="min-width:98px;font-variant-numeric:tabular-nums;">Window: 30s</span>
-      <input id="cylPanSlider" type="range" min="0" max="1000" value="1000" oninput="onCylPanSlider()" style="flex:1;">
-      <button id="btnCylLiveJump" class="btn sm accent-tint" style="display:none;" onclick="jumpCylLive()">Live</button>
+      <span id="cylRangeTxt" class="sub" style="min-width:96px;font-variant-numeric:tabular-nums;">Window: 30s</span>
+      <input id="cylPanSlider" type="range" min="0" max="1000" value="1000" oninput="CylScope.onPanSlider()" style="flex:1;">
+      <button id="btnCylLiveJump" class="btn sm accent-tint" style="display:none;" onclick="CylScope.jumpLive()">Live</button>
     </div>
   </div>
 
-  <!-- Cylinder Bars -->
+  <!-- Window-Synced Firing-Order Cylinder Bars -->
   <div class="card">
-    <div class="card-hdr">
-      <span id="cylFrames" class="title">Frames: 0 · RPM --</span>
-      <span class="sub">Order 1-3-4-2</span>
+    <div class="card-hdr" style="margin-bottom:8px;">
+      <span id="cylFrames" class="title">Window: 0f · -- RPM</span>
+      <div class="seg" style="width:128px;">
+        <button id="csWin" class="active" style="padding:3px 0;font-size:10.5px;" onclick="CylScope.setStatsScope('WIN')">Window</button>
+        <button id="csAll" style="padding:3px 0;font-size:10.5px;" onclick="CylScope.setStatsScope('ALL')">Full</button>
+      </div>
     </div>
     <div id="cylBars"></div>
   </div>
 
-  <!-- Misfire Event Feed -->
-  <div class="card">
+  <!-- RPM-Band & Warmup Breakdown Matrix -->
+  <div id="cylMatrixCard" class="card" style="display:none;">
     <div class="card-hdr">
-      <span class="title">Detected Spikes (&ge;1.2%)</span>
+      <span class="title">RPM Band &amp; Warmup Breakdown (Net %)</span>
+      <span class="sub">Order 1-3-4-2</span>
+    </div>
+    <div id="cylMatrixBody" style="overflow-x:auto;"></div>
+  </div>
+
+  <!-- Filterable Root-Cause Spike Feed -->
+  <div class="card">
+    <div class="card-hdr" style="margin-bottom:6px;">
+      <span class="title">Detected Spikes (De-Carried)</span>
       <span id="cylEvCount" class="pill">0</span>
     </div>
+    <div id="cylEvFilterBar" class="chip-row" style="margin-bottom:7px;"></div>
     <div id="cylEventList" class="sub">No weak-fire spikes detected. Tap any event to jump to it on the graph.</div>
   </div>
 
   <div id="cylSnapCard" class="card" style="display:none;">
     <div class="card-hdr">
       <span class="title">Baseline Compare</span>
-      <button class="btn sm" onclick="clearCylSnap()">Close</button>
+      <button class="btn sm" onclick="CylScope.clearBaseline()">Close</button>
     </div>
     <div id="cylSnapBody"></div>
   </div>
@@ -797,7 +869,9 @@ function go(tab) {
   document.querySelectorAll('.nav button').forEach(b => b.classList.remove('active'));
   document.getElementById('pg-' + tab).classList.add('active');
   document.getElementById('nv-' + tab).classList.add('active');
-  if (tab === 'cyl') { syncCylHistory(); drawCylScope(); }
+  if (tab === 'cyl') {
+    if (window.CylScope) window.CylScope.onTabActive();
+  }
   if (tab === 'setup') refreshLogs();
   if (tab === 'cng') {
     populateLogDropdowns();
@@ -819,7 +893,7 @@ function init() {
   } catch (e) {}
   loadBt();
   buildChartChanButtons();
-  initCylScope();
+  if (window.CylScope) window.CylScope.init();
   if (window.ParamExplorer) window.ParamExplorer.init();
   updateFilterSummary();
   pollState();
@@ -869,32 +943,6 @@ function saveCfg(showAlert) {
 }
 
 function setMode(m) { saveCfg(false); B.setMode(m); }
-function startCylMode() {
-  cylPaused = false;
-  cylCursorSeq = null;
-  document.getElementById('cylCursorBox').style.display = 'none';
-  updateCylPauseUi();
-  setMode('CYL_BALANCE');
-}
-function resetCyl() {
-  B.resetCylStats();
-  cylHist = [];
-  cylEvents = [];
-  cylLastSeq = 0;
-  cylCursorSeq = null;
-  cylPaused = false;
-  document.getElementById('cylCursorBox').style.display = 'none';
-  updateCylPauseUi();
-  drawCylScope();
-  renderCylEvents();
-}
-function saveCylCsv() {
-  try {
-    const r = B.saveBalanceCsv();
-    if (r.startsWith('OK:')) alert('Saved 21 02 CSV:\n' + r.substring(3));
-    else alert(r);
-  } catch (e) { alert('Save failed: ' + e); }
-}
 function resetLiveHm() { B.resetLiveHeatmap(); }
 function toggleTts(which) {
   if (which === 'hud') ttsHud = !ttsHud;
@@ -941,7 +989,7 @@ function runActuator(actId, label) {
   const dur = (actId === 'etb') ? 3 : actDurSec;
   if (!confirm('Run KOEO Actuator Test: ' + label + ' (' + dur + 's)?\n\nEnsure ignition is ON and engine is OFF (0 RPM).')) return;
   const pid = document.getElementById('selProfile').value;
-  document.getElementById('actBox').innerHTML = '<span class="c-acc">Energizing ' + esc(label) + ' for ' + dur + 's (0 RPM safety check)...</span>';
+  document.getElementById('actBox').innerHTML = '<span class="c-acc">Energizing ' + escHtml(label) + ' for ' + dur + 's (0 RPM safety check)...</span>';
   B.runActuatorTest(pid, actId, label, dur);
 }
 function stopActuator() {
@@ -951,7 +999,7 @@ function stopActuator() {
 function renderActuatorResult(res) {
   const box = document.getElementById('actBox');
   if (!box || !res) return;
-  box.innerHTML = `<span class="${res.ok ? 'c-grn' : 'c-red'}">${res.ok ? '✓ ' : '✗ '}${esc(res.message || '')}</span>`;
+  box.innerHTML = `<span class="${res.ok ? 'c-grn' : 'c-red'}">${res.ok ? '✓ ' : '✗ '}${escHtml(res.message || '')}</span>`;
 }
 
 let syncedInitial = false;
@@ -1019,9 +1067,8 @@ function pollState() {
 
     if (s.frame) { lastLiveFrame = s.frame; renderLiveFrame(s.frame); }
     if (window.ParamExplorer && window.ParamExplorer.isOpen()) window.ParamExplorer.syncLive();
-    if (curTab === 'cyl') {
-      syncCylHistory();
-      renderCylBalance(s.balance, s.balanceStats, isCyl);
+    if (curTab === 'cyl' && window.CylScope) {
+      window.CylScope.onLivePoll(s);
     }
     if (curTab === 'cng' && hmMode === 'LIVE') {
       const grid = (hmAxis === 'INJ') ? s.liveOmegasHeatmap : s.liveHeatmap;
@@ -1083,497 +1130,7 @@ function renderLiveFrame(f) {
   document.getElementById('pGear').className = 'pill' + (f.inGear ? ' grn' : '');
 }
 
-// ==================== 21 02 OSCILLOSCOPE ====================
-const CYL_COLORS = ['#60a5fa', '#34c77b', '#e05d5d', '#e5a93c'];
-const CYL_RPM_COLOR = '#a78bfa';
-let lastBalStats = null;
-let cylHist = [];
-let cylEvents = [];
-let cylEpoch = 0;
-let cylLastSeq = 0;
-let cylPlotMode = 'PCT';
-let cylTraces = { c1: true, c2: true, c3: true, c4: true, rpm: true };
-let cylPaused = false;
-let cylWinSec = 30;
-let cylViewEndTs = 0;
-let cylCursorSeq = null;
-let cylLastModeRunning = false;
-let cylPlotGeom = { padL: 44, padR: 42, padT: 14, padB: 22, tStart: 0, tEnd: 1 };
-
-function initCylScope() {
-  buildCylLegend();
-  const c = document.getElementById('cylScope');
-  if (!c) return;
-  let dragActive = false, dragMoved = false, dragStartX = 0, dragStartEndTs = 0, dragSpanMs = 30000;
-  let pinchStartDist = 0, pinchStartWin = 30, pinchAnchorFrac = 0.5, pinchAnchorTs = 0;
-
-  function getSpanMs() {
-    if (!cylHist.length) return 30000;
-    const total = Math.max(2000, cylHist[cylHist.length - 1].ts - cylHist[0].ts);
-    return (cylWinSec === 0) ? total : (cylWinSec * 1000);
-  }
-  function clampEndTs(endTs, spanMs) {
-    if (!cylHist.length) return endTs;
-    const tMin = cylHist[0].ts, tMax = cylHist[cylHist.length - 1].ts;
-    if (tMax - tMin <= spanMs) return tMax;
-    return Math.max(tMin + spanMs, Math.min(tMax, endTs));
-  }
-  function pickAtClientX(clientX) {
-    if (!cylHist.length) return;
-    const rect = c.getBoundingClientRect();
-    const px = (clientX - rect.left) * (c.width / Math.max(1, rect.width));
-    const g = cylPlotGeom;
-    const frac = Math.max(0, Math.min(1, (px - g.padL) / Math.max(1, c.width - g.padL - g.padR)));
-    const targetTs = g.tStart + frac * (g.tEnd - g.tStart);
-    let best = cylHist[0], bestD = Math.abs(cylHist[0].ts - targetTs);
-    for (let i = 1; i < cylHist.length; i++) {
-      const d = Math.abs(cylHist[i].ts - targetTs);
-      if (d < bestD) { bestD = d; best = cylHist[i]; }
-    }
-    cylCursorSeq = best.seq;
-    showCylCursorReadout(best);
-    drawCylScope();
-  }
-
-  c.addEventListener('touchstart', e => {
-    if (!cylHist.length) return;
-    if (e.touches.length === 1) {
-      dragActive = true; dragMoved = false;
-      dragStartX = e.touches[0].clientX;
-      dragSpanMs = getSpanMs();
-      dragStartEndTs = cylPaused ? cylViewEndTs : cylHist[cylHist.length - 1].ts;
-    } else if (e.touches.length === 2) {
-      dragActive = false;
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinchStartDist = Math.max(10, Math.hypot(dx, dy));
-      const curSpan = getSpanMs();
-      pinchStartWin = curSpan / 1000.0;
-      const rect = c.getBoundingClientRect();
-      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left;
-      pinchAnchorFrac = Math.max(0.05, Math.min(0.95, midX / Math.max(1, rect.width)));
-      const curEnd = cylPaused ? cylViewEndTs : cylHist[cylHist.length - 1].ts;
-      pinchAnchorTs = curEnd - (1 - pinchAnchorFrac) * curSpan;
-    }
-  }, { passive: true });
-
-  c.addEventListener('touchmove', e => {
-    if (!cylHist.length) return;
-    e.preventDefault();
-    if (e.touches.length === 1 && dragActive) {
-      const dx = e.touches[0].clientX - dragStartX;
-      if (Math.abs(dx) > 6) dragMoved = true;
-      const rect = c.getBoundingClientRect();
-      const dt = -(dx / Math.max(1, rect.width)) * dragSpanMs;
-      cylPaused = true;
-      cylViewEndTs = clampEndTs(dragStartEndTs + dt, dragSpanMs);
-      updateCylPauseUi();
-      drawCylScope();
-    } else if (e.touches.length === 2 && pinchStartDist > 0) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const dist = Math.max(10, Math.hypot(dx, dy));
-      cylWinSec = Math.max(5, Math.min(1800, Math.round(pinchStartWin * (pinchStartDist / dist))));
-      const newSpan = cylWinSec * 1000;
-      cylPaused = true;
-      cylViewEndTs = clampEndTs(pinchAnchorTs + (1 - pinchAnchorFrac) * newSpan, newSpan);
-      updateCylWinButtons();
-      updateCylPauseUi();
-      drawCylScope();
-    }
-  }, { passive: false });
-
-  c.addEventListener('touchend', e => {
-    if (dragActive && !dragMoved && e.changedTouches.length === 1) pickAtClientX(e.changedTouches[0].clientX);
-    dragActive = false; pinchStartDist = 0;
-  });
-  window.addEventListener('resize', () => { if (curTab === 'cyl') drawCylScope(); });
-  c.addEventListener('click', e => { pickAtClientX(e.clientX); });
-}
-
-function buildCylLegend() {
-  const items = [
-    ['c1', 'C1', CYL_COLORS[0]],
-    ['c2', 'C2', CYL_COLORS[1]],
-    ['c3', 'C3', CYL_COLORS[2]],
-    ['c4', 'C4', CYL_COLORS[3]],
-    ['rpm', (cylPlotMode === 'MS' ? 'Mean / RPM' : 'RPM'), CYL_RPM_COLOR]
-  ];
-  document.getElementById('cylLegend').innerHTML = items.map(([k, lbl, col]) => {
-    const on = cylTraces[k];
-    const dot = `<span style="width:7px;height:7px;border-radius:50%;background:${on?col:'#475569'};display:inline-block;"></span>`;
-    return `<button class="pill" style="cursor:pointer;border-color:${on?col+'66':'var(--bdr)'};color:${on?'var(--txt)':'var(--mut)'};background:${on?col+'18':'var(--well)'}" onclick="toggleCylTrace('${k}')">${dot}${lbl}</button>`;
-  }).join('');
-}
-function toggleCylTrace(k) { cylTraces[k] = !cylTraces[k]; buildCylLegend(); drawCylScope(); }
-function setCylPlotMode(m) {
-  cylPlotMode = m;
-  document.getElementById('cmPct').className = (m==='PCT'?'active':'');
-  document.getElementById('cmMs').className = (m==='MS'?'active':'');
-  document.getElementById('cmUs').className = (m==='US'?'active':'');
-  buildCylLegend(); drawCylScope();
-}
-function setCylWindow(sec) {
-  cylWinSec = sec;
-  if (sec === 0 && cylHist.length) cylViewEndTs = cylHist[cylHist.length - 1].ts;
-  updateCylWinButtons(); drawCylScope();
-}
-function zoomCyl(factor) {
-  const cur = (cylWinSec === 0)
-    ? (cylHist.length > 1 ? Math.max(10, (cylHist[cylHist.length-1].ts - cylHist[0].ts)/1000) : 30)
-    : cylWinSec;
-  cylWinSec = Math.max(5, Math.min(1800, Math.round(cur * factor)));
-  updateCylWinButtons(); drawCylScope();
-}
-function updateCylWinButtons() {
-  const map = { 10:'cw10', 30:'cw30', 60:'cw60', 300:'cw300', 0:'cwAll' };
-  Object.entries(map).forEach(([v, id]) => {
-    const el = document.getElementById(id);
-    if (el) el.className = (Number(v) === cylWinSec ? 'active' : '');
-  });
-}
-function toggleCylPause() {
-  cylPaused = !cylPaused;
-  if (cylPaused && cylHist.length) cylViewEndTs = cylHist[cylHist.length - 1].ts;
-  updateCylPauseUi(); drawCylScope();
-}
-function jumpCylLive() {
-  cylPaused = false; cylCursorSeq = null;
-  document.getElementById('cylCursorBox').style.display = 'none';
-  updateCylPauseUi(); drawCylScope();
-}
-function updateCylPauseUi() {
-  const b = document.getElementById('btnCylPause');
-  const pill = document.getElementById('cylPausePill');
-  const jbtn = document.getElementById('btnCylLiveJump');
-  if (b) {
-    b.innerHTML = cylPaused
-      ? '<svg class="ic" viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none"/></svg>Resume'
-      : '<svg class="ic" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" fill="currentColor" stroke="none"/><rect x="14" y="4" width="4" height="16" fill="currentColor" stroke="none"/></svg>Pause';
-    b.className = 'btn ' + (cylPaused ? 'accent-tint' : 'amber');
-  }
-  if (jbtn) jbtn.style.display = cylPaused ? 'inline-flex' : 'none';
-  if (pill) {
-    if (cylPaused) {
-      let behind = 0;
-      for (let i = cylHist.length - 1; i >= 0; i--) { if (cylHist[i].ts > cylViewEndTs) behind++; else break; }
-      pill.className = 'pill amb';
-      pill.textContent = behind > 0 ? `PAUSED +${behind}` : 'PAUSED';
-    } else if (cylLastModeRunning) {
-      pill.className = 'pill grn'; pill.textContent = 'LIVE';
-    } else {
-      pill.className = 'pill'; pill.textContent = cylHist.length ? `${cylHist.length} FRAMES` : 'IDLE';
-    }
-  }
-}
-function onCylPanSlider() {
-  if (cylHist.length < 2) return;
-  const v = Number(document.getElementById('cylPanSlider').value) / 1000.0;
-  const tMin = cylHist[0].ts, tMax = cylHist[cylHist.length - 1].ts;
-  const spanMs = (cylWinSec === 0) ? (tMax - tMin) : (cylWinSec * 1000);
-  if (tMax - tMin <= spanMs) cylViewEndTs = tMax;
-  else { cylViewEndTs = (tMin + spanMs) + v * ((tMax - tMin) - spanMs); cylPaused = (v < 0.995); }
-  updateCylPauseUi(); drawCylScope();
-}
-function jumpToCylEvent(seq, ts) {
-  if (!cylHist.length) return;
-  cylPaused = true; cylWinSec = 20;
-  const tMin = cylHist[0].ts, tMax = cylHist[cylHist.length - 1].ts;
-  cylViewEndTs = Math.max(tMin + 20000, Math.min(tMax, ts + 10000));
-  cylCursorSeq = seq;
-  const found = cylHist.find(f => f.seq === seq);
-  if (found) showCylCursorReadout(found);
-  updateCylWinButtons(); updateCylPauseUi(); drawCylScope();
-  document.getElementById('cylScope').scrollIntoView({ behavior: 'smooth', block: 'center' });
-}
-function showCylCursorReadout(f) {
-  const box = document.getElementById('cylCursorBox');
-  const tStr = new Date(f.ts).toTimeString().split(' ')[0] + '.' + String(f.ts % 1000).padStart(3, '0');
-  let parts = [];
-  for (let i = 0; i < 4; i++) {
-    const du = Math.round(f.us[i] - f.meanUs);
-    parts.push(`<span style="color:${CYL_COLORS[i]}"><b>C${i+1}:</b> ${(f.us[i]/1000).toFixed(2)}ms (${fmtSign(f.pct[i])}% / ${du>=0?'+':''}${du}µs)</span>`);
-  }
-  box.style.display = 'block';
-  box.innerHTML = `<div class="row-between"><b>${tStr} · ${f.rpm} RPM · Mean ${(f.meanUs/1000).toFixed(2)} ms</b>` +
-    `<span style="cursor:pointer;color:var(--mut);" onclick="cylCursorSeq=null;document.getElementById('cylCursorBox').style.display='none';drawCylScope();">Close</span></div>` +
-    `<div style="margin-top:3px;display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;">${parts.join('')}</div>`;
-}
-
-function syncCylHistory() {
-  try {
-    const h = JSON.parse(B.getBalanceHistory(cylLastSeq));
-    if (h.epoch !== cylEpoch) {
-      cylEpoch = h.epoch; cylHist = []; cylLastSeq = 0;
-      const full = JSON.parse(B.getBalanceHistory(0));
-      appendCylFrames(full.frames || []);
-      cylEvents = full.events || [];
-    } else {
-      appendCylFrames(h.frames || []);
-      if (h.events) cylEvents = h.events;
-    }
-    renderCylEvents(); drawCylScope();
-  } catch (e) {}
-}
-function appendCylFrames(arr) {
-  for (let i = 0; i < arr.length; i++) {
-    const a = arr[i];
-    if (a[0] <= cylLastSeq) continue;
-    cylLastSeq = a[0];
-    cylHist.push({ seq: a[0], ts: a[1], rpm: a[2], meanUs: a[3], us: [a[4], a[5], a[6], a[7]], pct: [a[8], a[9], a[10], a[11]] });
-  }
-  if (cylHist.length > 12000) cylHist.splice(0, cylHist.length - 12000);
-}
-
-function drawCylScope() {
-  const c = document.getElementById('cylScope');
-  if (!c) return;
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const cw = Math.max(280, Math.round((c.clientWidth || 340) * dpr));
-  const ch = Math.max(180, Math.round((c.clientHeight || 220) * dpr));
-  if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
-  const ctx = c.getContext('2d');
-  const W = c.width, H = c.height;
-  ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = '#0d1118';
-  ctx.fillRect(0, 0, W, H);
-
-  const padL = Math.round(42 * dpr), padR = Math.round(40 * dpr), padT = Math.round(14 * dpr), padB = Math.round(22 * dpr);
-  const pW = W - padL - padR, pH = H - padT - padB;
-  const fPx = Math.round(10 * dpr);
-
-  if (cylHist.length < 2) {
-    // Clean grid backdrop + centered 2-line text that never overflows narrow screens
-    ctx.strokeStyle = '#161e2b'; ctx.lineWidth = 1;
-    for (let g = 1; g < 4; g++) {
-      const yy = padT + (g / 4) * pH;
-      ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(W - padR, yy); ctx.stroke();
-    }
-    ctx.fillStyle = '#64748b'; ctx.font = Math.round(12 * dpr) + 'px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('Press Start to stream 21 02 waveforms', W / 2, H / 2 - Math.round(8 * dpr));
-    ctx.fillStyle = '#475569'; ctx.font = Math.round(10.5 * dpr) + 'px sans-serif';
-    ctx.fillText('Drag to pan · Pinch to zoom · Tap to inspect', W / 2, H / 2 + Math.round(11 * dpr));
-    document.getElementById('cylScopeMeta').textContent = '0 frames';
-    return;
-  }
-
-  const tMinAll = cylHist[0].ts, tMaxAll = cylHist[cylHist.length - 1].ts;
-  const totalSpan = Math.max(1000, tMaxAll - tMinAll);
-  const spanMs = (cylWinSec === 0) ? totalSpan : (cylWinSec * 1000);
-  const tEnd = cylPaused ? Math.min(tMaxAll, Math.max(tMinAll + Math.min(spanMs, totalSpan), cylViewEndTs || tMaxAll)) : tMaxAll;
-  const tStart = Math.max(tMinAll, tEnd - spanMs);
-  cylPlotGeom = { padL, padR, padT, padB, tStart, tEnd: Math.max(tStart + 500, tEnd) };
-
-  const sl = document.getElementById('cylPanSlider');
-  sl.value = (totalSpan <= spanMs) ? 1000 : Math.round(((tEnd - (tMinAll + spanMs)) / (totalSpan - spanMs)) * 1000);
-  const fTime = ts => new Date(ts).toTimeString().split(' ')[0];
-  document.getElementById('cylRangeTxt').textContent = `${fTime(tStart)}–${fTime(tEnd)}`;
-
-  const view = [];
-  for (let i = 0; i < cylHist.length; i++) {
-    const f = cylHist[i];
-    if (f.ts >= tStart - 600 && f.ts <= tEnd + 600) view.push(f);
-  }
-  if (view.length < 2) return;
-
-  let yMin = Infinity, yMax = -Infinity, rMin = Infinity, rMax = -Infinity;
-  const medMeanUs = view[Math.floor(view.length / 2)].meanUs || 40000;
-  for (let i = 0; i < view.length; i++) {
-    const f = view[i];
-    if (f.rpm < rMin) rMin = f.rpm;
-    if (f.rpm > rMax) rMax = f.rpm;
-    for (let k = 0; k < 4; k++) {
-      if (!cylTraces['c' + (k + 1)]) continue;
-      const val = (cylPlotMode === 'PCT') ? f.pct[k] : (cylPlotMode === 'MS') ? (f.us[k] / 1000.0) : (f.us[k] - f.meanUs);
-      if (val < yMin) yMin = val;
-      if (val > yMax) yMax = val;
-    }
-    if (cylPlotMode === 'MS') {
-      const mMs = f.meanUs / 1000.0;
-      if (mMs < yMin) yMin = mMs;
-      if (mMs > yMax) yMax = mMs;
-    }
-  }
-  if (!isFinite(yMin)) { yMin = -1; yMax = 1; }
-  if (cylPlotMode === 'PCT') { yMin = Math.min(-0.8, yMin - 0.25); yMax = Math.max(1.2, yMax + 0.35); }
-  else if (cylPlotMode === 'US') {
-    const minSpan = Math.max(120, Math.round(medMeanUs * 0.012));
-    yMin = Math.min(-minSpan * 0.7, yMin - minSpan * 0.2);
-    yMax = Math.max(minSpan, yMax + minSpan * 0.25);
-  } else {
-    const pad = Math.max(0.25, (yMax - yMin) * 0.16);
-    yMin -= pad; yMax += pad;
-  }
-  const rPad = Math.max(150, (rMax - rMin) * 0.18);
-  rMin = Math.max(0, Math.floor((rMin - rPad) / 100) * 100);
-  rMax = Math.ceil((rMax + rPad) / 100) * 100;
-
-  const xOf = ts => padL + ((ts - cylPlotGeom.tStart) / (cylPlotGeom.tEnd - cylPlotGeom.tStart)) * pW;
-  const yOf = v => padT + (1 - (v - yMin) / Math.max(1e-6, yMax - yMin)) * pH;
-  const yrOf = r => padT + (1 - (r - rMin) / Math.max(1, rMax - rMin)) * pH;
-
-  ctx.lineWidth = Math.max(1, dpr * 0.75);
-  ctx.font = fPx + 'px sans-serif';
-  for (let g = 0; g <= 4; g++) {
-    const frac = g / 4, yy = padT + frac * pH;
-    ctx.strokeStyle = '#18202d';
-    ctx.beginPath(); ctx.moveTo(padL, yy); ctx.lineTo(W - padR, yy); ctx.stroke();
-    const yVal = yMax - frac * (yMax - yMin);
-    ctx.fillStyle = '#64748b'; ctx.textAlign = 'right';
-    const yLbl = (cylPlotMode === 'PCT') ? (yVal >= 0 ? '+' : '') + yVal.toFixed(1) + '%'
-               : (cylPlotMode === 'MS')  ? yVal.toFixed(2) : Math.round(yVal) + '';
-    ctx.fillText(yLbl, padL - 5, yy + 3);
-    if (cylTraces.rpm) {
-      ctx.fillStyle = '#a78bfa'; ctx.textAlign = 'left';
-      ctx.fillText(Math.round(rMax - frac * (rMax - rMin)) + '', W - padR + 4, yy + 3);
-    }
-  }
-
-  if (cylPlotMode === 'PCT' || cylPlotMode === 'US') {
-    const y0 = yOf(0);
-    if (y0 >= padT && y0 <= padT + pH) {
-      ctx.strokeStyle = '#334155'; ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.moveTo(padL, y0); ctx.lineTo(W - padR, y0); ctx.stroke();
-    }
-    const thMild = (cylPlotMode === 'PCT') ? 0.6 : (medMeanUs * 0.006);
-    const thMiss = (cylPlotMode === 'PCT') ? 1.5 : (medMeanUs * 0.015);
-    [[thMild, 'rgba(229,169,60,.45)', '+0.6%'], [thMiss, 'rgba(224,93,93,.55)', '+1.5%']].forEach(([tv, col, tag]) => {
-      const yt = yOf(tv);
-      if (yt >= padT && yt <= padT + pH) {
-        ctx.save(); ctx.strokeStyle = col; ctx.setLineDash([5, 4]); ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.moveTo(padL, yt); ctx.lineTo(W - padR, yt); ctx.stroke();
-        ctx.fillStyle = col; ctx.textAlign = 'left'; ctx.fillText(tag, padL + 4, yt - 3);
-        ctx.restore();
-      }
-    });
-  }
-
-  const step = Math.max(1, Math.floor(view.length / Math.max(120, pW)));
-  if (cylTraces.rpm) {
-    ctx.save(); ctx.strokeStyle = CYL_RPM_COLOR; ctx.lineWidth = 1.5 * dpr * 0.7; ctx.setLineDash([6, 4]);
-    ctx.beginPath();
-    for (let i = 0; i < view.length; i += step) {
-      const x = xOf(view[i].ts), y = yrOf(view[i].rpm);
-      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-    if (cylPlotMode === 'MS') {
-      ctx.strokeStyle = 'rgba(226,232,240,.5)'; ctx.setLineDash([2, 3]);
-      ctx.beginPath();
-      for (let i = 0; i < view.length; i += step) {
-        const x = xOf(view[i].ts), y = yOf(view[i].meanUs / 1000.0);
-        i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  for (let k = 0; k < 4; k++) {
-    if (!cylTraces['c' + (k + 1)]) continue;
-    ctx.strokeStyle = CYL_COLORS[k]; ctx.lineWidth = 1.9 * dpr * 0.75;
-    ctx.beginPath();
-    for (let i = 0; i < view.length; i += step) {
-      const f = view[i];
-      const val = (cylPlotMode === 'PCT') ? f.pct[k] : (cylPlotMode === 'MS') ? (f.us[k] / 1000.0) : (f.us[k] - f.meanUs);
-      const x = xOf(f.ts), y = yOf(val);
-      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
-    }
-    ctx.stroke();
-  }
-
-  ctx.fillStyle = '#64748b'; ctx.font = fPx + 'px sans-serif'; ctx.textAlign = 'center';
-  for (let t = 0; t <= 4; t++) {
-    const ts = cylPlotGeom.tStart + (t / 4) * (cylPlotGeom.tEnd - cylPlotGeom.tStart);
-    ctx.fillText(fTime(ts), padL + (t / 4) * pW, H - Math.round(6 * dpr));
-  }
-
-  if (cylCursorSeq != null) {
-    const cf = view.find(f => f.seq === cylCursorSeq);
-    if (cf) {
-      const cx = xOf(cf.ts);
-      ctx.save(); ctx.strokeStyle = '#60a5fa'; ctx.lineWidth = 1.4; ctx.setLineDash([3, 3]);
-      ctx.beginPath(); ctx.moveTo(cx, padT); ctx.lineTo(cx, padT + pH); ctx.stroke();
-      ctx.restore();
-    }
-  }
-  const last = view[view.length - 1];
-  document.getElementById('cylScopeMeta').textContent = `${last.rpm} RPM · ${(last.meanUs/1000).toFixed(2)} ms`;
-}
-
-function renderCylBalance(cb, st, isRunning) {
-  cylLastModeRunning = !!isRunning;
-  updateCylPauseUi();
-  lastBalStats = st;
-  const n = st ? st.n : 0;
-  document.getElementById('cylFrames').textContent = `Frames: ${n} · RPM ${cb ? cb.rpm : '--'} · ${cb ? (cb.meanUs/1000).toFixed(2) : '--'} ms`;
-  let html = '';
-  for (let i = 0; i < 4; i++) {
-    const liveUs = cb ? cb.devUs[i] : 0;
-    const livePct = (cb && cb.devPct) ? cb.devPct[i] : 0;
-    const avgPct = (st && st.avgPct) ? st.avgPct[i] : 0;
-    const mxPct = (st && st.maxPct) ? st.maxPct[i] : 0;
-    const mild = (st && st.mild) ? st.mild[i] : 0;
-    const miss = (st && st.miss) ? st.miss[i] : 0;
-    const wPct = Math.min(50, Math.abs(livePct) / 2.0 * 50);
-    const left = livePct >= 0 ? 50 : (50 - wPct);
-    const col = livePct >= 1.5 ? '#e05d5d' : (livePct >= 0.6 ? '#e5a93c' : CYL_COLORS[i]);
-    html += `<div class="cyl-row">
-      <div class="row-between" style="font-size:11.5px;font-variant-numeric:tabular-nums;">
-        <span><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${CYL_COLORS[i]};margin-right:5px;"></span><b>CYL ${i+1}</b></span>
-        <span><b style="color:${col}">${fmtSign(livePct)}%</b> <span class="sub">(${liveUs>=0?'+':''}${liveUs}µs · avg ${fmtSign(avgPct)}%)</span></span>
-      </div>
-      <div class="cyl-bar-bg"><div class="cyl-mid"></div><div class="cyl-fill" style="left:${left}%;width:${Math.max(1.5,wPct)}%;background:${col};"></div></div>
-      <div class="row-between" style="font-size:10.5px;color:var(--mut);margin-top:2px;">
-        <span>Peak +${Number(mxPct).toFixed(2)}%</span>
-        <span>Dip &gt;0.6%: <b>${mild}</b> · Miss &gt;1.5%: <b class="${miss>0?'c-red':''}">${miss}</b></span>
-      </div>
-    </div>`;
-  }
-  document.getElementById('cylBars').innerHTML = html;
-  if (cylSnap && st) renderCylSnapCompare(st);
-}
-
-function renderCylEvents() {
-  const cnt = document.getElementById('cylEvCount');
-  const el = document.getElementById('cylEventList');
-  if (!cnt || !el) return;
-  cnt.textContent = String(cylEvents.length);
-  cnt.className = 'pill ' + (cylEvents.length > 0 ? 'red' : '');
-  if (!cylEvents.length) {
-    el.innerHTML = 'No weak-fire spikes detected. Tap any event to jump to it on the graph.';
-    return;
-  }
-  el.innerHTML = cylEvents.slice(0, 15).map(ev => {
-    const tStr = new Date(ev.ts).toTimeString().split(' ')[0];
-    const col = CYL_COLORS[(ev.cyl - 1) % 4];
-    const carry = ev.follower ? ` <span class="sub">(C${ev.follower} carry)</span>` : '';
-    return `<div class="ev-item" onclick="jumpToCylEvent(${ev.seq},${ev.ts})">
-      <div><b style="color:${col}">CYL ${ev.cyl} ${ev.severity}</b> <b>+${Number(ev.pct).toFixed(2)}%</b>${carry}</div>
-      <div class="sub">${ev.rpm} RPM · ${tStr}</div>
-    </div>`;
-  }).join('');
-}
-
-function saveCylSnapshot() {
-  if (!lastBalStats || lastBalStats.n === 0) { alert('Start 21 02 first to capture frames.'); return; }
-  cylSnap = JSON.parse(JSON.stringify(lastBalStats));
-  document.getElementById('cylSnapCard').style.display = 'block';
-  renderCylSnapCompare(lastBalStats);
-}
-function clearCylSnap() { cylSnap = null; document.getElementById('cylSnapCard').style.display = 'none'; }
-function renderCylSnapCompare(cur) {
-  let h = '<table><tr><th>Cyl</th><th>Baseline</th><th>Current</th><th>Delta</th></tr>';
-  for (let i = 0; i < 4; i++) {
-    const bp = (cylSnap.avgPct ? cylSnap.avgPct[i] : 0);
-    const cp = (cur.avgPct ? cur.avgPct[i] : 0);
-    const dp = Math.round((cp - bp) * 100) / 100;
-    h += `<tr><td><b style="color:${CYL_COLORS[i]}">Cyl ${i+1}</b></td><td>${fmtSign(bp)}%</td><td>${fmtSign(cp)}%</td>` +
-      `<td class="${dp>0.15?'c-red':(dp<-0.15?'c-grn':'')}"><b>${fmtSign(dp)}%</b></td></tr>`;
-  }
-  h += '</table>';
-  document.getElementById('cylSnapBody').innerHTML = h;
-}
+// 21 02 Cylinder Scope logic moved to cyl_scope.js (window.CylScope)
 
 // ==================== CNG / FUEL TRIM MAP ====================
 function toggleFilterDrawer() {
@@ -1959,9 +1516,10 @@ function fmtSign(v) { return (v >= 0 ? '+' : '') + Number(v).toFixed(1); }
 function escHtml(s) { return String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function escJs(s) { return String(s||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'"); }
 
-init();
 </script>
+<script src="cyl_scope.js"></script>
 <script src="explorer.js"></script>
+<script>init();</script>
 <script>if (window.ParamExplorer) window.ParamExplorer.init();</script>
 </body>
 </html>

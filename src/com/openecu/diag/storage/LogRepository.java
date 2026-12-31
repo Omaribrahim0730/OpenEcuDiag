@@ -229,12 +229,63 @@ public class LogRepository {
     }
 
     /**
-     * Export captured 21 02 Cylinder Balance history to a crash-safe CSV in CheryA21_Logs/.
+     * Dedicated directory for 21 02 Cylinder Balance logs: CheryA21_Logs/2102/
+     * Automatically migrates any legacy *_2102.csv files from root CheryA21_Logs/ so 2101 and 2102 stay cleanly separated.
+     */
+    public File getBalanceLogDir() {
+        File dir = new File(getLogDir(), "2102");
+        ensureWritableDir(dir);
+        migrateLegacyBalanceLogs(dir);
+        return dir;
+    }
+
+    private boolean isBalanceFile(File f, JSONObject meta) {
+        if (f == null) return false;
+        String lo = f.getName().toLowerCase(Locale.US);
+        if (lo.endsWith("_2102.csv") || lo.contains("2102_balance")) return true;
+        return meta != null && "2102_balance".equalsIgnoreCase(meta.optString("type", ""));
+    }
+
+    private synchronized void migrateLegacyBalanceLogs(File balDir) {
+        try {
+            File root = getLogDir();
+            if (root == null || balDir == null || !balDir.exists()) return;
+            File[] files = root.listFiles((d, name) -> name.toLowerCase(Locale.US).endsWith(".csv"));
+            if (files == null) return;
+            for (File f : files) {
+                JSONObject meta = null;
+                boolean match = f.getName().toLowerCase(Locale.US).endsWith("_2102.csv");
+                if (!match) {
+                    meta = readMeta(f);
+                    match = isBalanceFile(f, meta);
+                }
+                if (!match) continue;
+                File dst = new File(balDir, f.getName());
+                if (dst.exists()) continue;
+                if (!f.renameTo(dst)) {
+                    // Fallback copy + delete across storage boundaries if needed
+                    try (FileInputStream fis = new FileInputStream(f);
+                         FileOutputStream fos = new FileOutputStream(dst)) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = fis.read(buf)) > 0) fos.write(buf, 0, n);
+                        fos.flush();
+                    }
+                    if (dst.exists() && dst.length() == f.length()) {
+                        f.delete();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Export captured 21 02 Cylinder Balance history to a crash-safe CSV in CheryA21_Logs/2102/.
      */
     public String saveBalanceCsv(List<CylinderBalance> frames, String car, String fuel, String note) {
         if (frames == null || frames.isEmpty()) return "Error: No 21 02 frames captured yet";
         try {
-            File dir = getLogDir();
+            File dir = getBalanceLogDir();
             Date now = new Date();
             String stamp = new SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(now);
             String dateStr = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(now);
@@ -269,14 +320,225 @@ public class LogRepository {
                 pw.flush();
                 try { fos.getFD().sync(); } catch (Throwable ignored) {}
             }
-            return "OK:" + f.getName();
+            return "OK:2102/" + f.getName();
         } catch (Throwable t) {
             return "Error: " + t.getMessage();
         }
     }
 
+    public JSONArray listBalanceLogs() {
+        JSONArray arr = new JSONArray();
+        File dir = getBalanceLogDir();
+        File[] files = dir.listFiles((d, name) -> name.toLowerCase(Locale.US).endsWith(".csv"));
+        if (files == null) return arr;
+        Arrays.sort(files, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+        for (File f : files) {
+            try {
+                JSONObject meta = readMeta(f);
+                JSONObject item = new JSONObject();
+                String name = f.getName();
+                item.put("name", name);
+                item.put("path", f.getAbsolutePath());
+                item.put("sizeKb", Math.round((f.length() / 1024.0) * 10.0) / 10.0);
+                item.put("modified", f.lastModified());
+                item.put("car", meta.optString("car", guessCarFromName(name)));
+                item.put("fuel", meta.optString("fuel", guessFuelFromName(name)));
+                item.put("date", meta.optString("date", ""));
+                item.put("frames", meta.optInt("frames", 0));
+                item.put("note", meta.optString("note", ""));
+                arr.put(item);
+            } catch (Throwable ignored) {}
+        }
+        return arr;
+    }
+
+    public boolean deleteBalanceLog(String filename) {
+        if (filename == null || filename.contains("/") || filename.contains("..")) return false;
+        File f = new File(getBalanceLogDir(), filename);
+        return f.exists() && f.delete();
+    }
+
+    /**
+     * Load a saved 21 02 Cylinder Balance CSV from CheryA21_Logs/2102/ into oscilloscope frames,
+     * summary stats (filtered to running 4-cyl frames so crank spikes don't skew Avg/Peak),
+     * and firing-order 1-3-4-2 misfire events.
+     */
+    public JSONObject loadBalanceLog(String filename) {
+        JSONObject out = new JSONObject();
+        try {
+            if (filename == null || filename.contains("/") || filename.contains("..")) {
+                out.put("error", "Invalid filename");
+                return out;
+            }
+            File f = new File(getBalanceLogDir(), filename);
+            if (!f.exists()) {
+                out.put("error", "21 02 log not found: " + filename);
+                return out;
+            }
+            JSONObject meta = readMeta(f);
+            String dateStr = meta.optString("date", "");
+            long baseDayMs = 0;
+            if (!dateStr.isEmpty()) {
+                try {
+                    SimpleDateFormat df = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+                    Date d = df.parse(dateStr);
+                    if (d != null) baseDayMs = d.getTime();
+                } catch (Throwable ignored) {}
+            }
+            if (baseDayMs == 0) {
+                baseDayMs = f.lastModified() - (f.lastModified() % 86400000L);
+            }
+
+            final int[] FIRING_FOLLOWER = {2, 0, 3, 1};
+            JSONArray framesArr = new JSONArray();
+            List<JSONObject> evList = new ArrayList<>();
+            long[] lastEvMs = new long[4];
+            double[] devSum = new double[4], devMax = new double[4];
+            double[] pctSum = new double[4], pctMax = new double[4];
+            int[] mild = new int[4], miss = new int[4];
+            int statN = 0;
+            long seq = 0;
+            long dayOffsetMs = 0;
+            long prevToddMs = -1;
+            CylinderBalance lastValid = null;
+
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    String s = line.trim();
+                    if (s.isEmpty() || s.startsWith("#") || s.startsWith("time,")) continue;
+                    String[] p = s.split(",");
+                    if (p.length < 12) continue;
+                    try {
+                        CylinderBalance cb = new CylinderBalance();
+                        cb.seq = ++seq;
+                        long todMs = parseTimeOfDayMs(p[0].trim());
+                        if (todMs >= 0) {
+                            if (prevToddMs >= 0 && todMs < prevToddMs - 43200000L) dayOffsetMs += 86400000L;
+                            prevToddMs = todMs;
+                            cb.tsMs = baseDayMs + dayOffsetMs + todMs;
+                        } else {
+                            double el = Double.parseDouble(p[1].trim());
+                            cb.tsMs = baseDayMs + Math.round(el * 1000.0);
+                        }
+                        cb.approxRpm = (int) Math.round(Double.parseDouble(p[2].trim()));
+                        cb.meanUs = Double.parseDouble(p[3].trim());
+                        for (int i = 0; i < 4; i++) {
+                            cb.cylUs[i] = (int) Math.round(Double.parseDouble(p[4 + i].trim()));
+                            cb.devUs[i] = cb.cylUs[i] - cb.meanUs;
+                            cb.devPct[i] = Double.parseDouble(p[8 + i].trim());
+                        }
+                        if (p.length > 12) cb.rawHex = p[12].trim();
+
+                        // Skip pure KOEO 0-RPM rows before engine starts so graph/stats stay crisp
+                        boolean validRunning = (cb.approxRpm >= 450
+                                && cb.cylUs[0] > 1000 && cb.cylUs[1] > 1000
+                                && cb.cylUs[2] > 1000 && cb.cylUs[3] > 1000);
+                        if (!validRunning) continue;
+
+                        // Filter out single initial crank-sync glitch (>40% deviation) from stats/graph skew
+                        boolean crankGlitch = false;
+                        for (int i = 0; i < 4; i++) {
+                            if (Math.abs(cb.devPct[i]) > 40.0) { crankGlitch = true; break; }
+                        }
+                        if (crankGlitch) continue;
+
+                        framesArr.put(cb.toCompactArray());
+                        lastValid = cb;
+                        statN++;
+
+                        int worstCyl = -1;
+                        double worstPct = 0.0;
+                        for (int i = 0; i < 4; i++) {
+                            devSum[i] += cb.devUs[i];
+                            if (cb.devUs[i] > devMax[i]) devMax[i] = cb.devUs[i];
+                            pctSum[i] += cb.devPct[i];
+                            if (cb.devPct[i] > pctMax[i]) pctMax[i] = cb.devPct[i];
+                            if (cb.devPct[i] > 0.6) mild[i]++;
+                            if (cb.devPct[i] > 1.5) miss[i]++;
+                            if (cb.devPct[i] > worstPct) { worstPct = cb.devPct[i]; worstCyl = i; }
+                        }
+                        if (worstCyl >= 0 && worstPct >= 1.2) {
+                            if (cb.tsMs - lastEvMs[worstCyl] >= 750) {
+                                lastEvMs[worstCyl] = cb.tsMs;
+                                int fol = FIRING_FOLLOWER[worstCyl];
+                                boolean carryOver = cb.devPct[fol] >= 0.30;
+                                JSONObject ev = new JSONObject();
+                                ev.put("seq", cb.seq);
+                                ev.put("ts", cb.tsMs);
+                                ev.put("cyl", worstCyl + 1);
+                                ev.put("pct", Math.round(worstPct * 100.0) / 100.0);
+                                ev.put("us", Math.round(cb.devUs[worstCyl]));
+                                ev.put("rpm", cb.approxRpm);
+                                ev.put("severity", worstPct >= 1.5 ? "MISS" : "DIP");
+                                ev.put("follower", carryOver ? (fol + 1) : 0);
+                                evList.add(ev);
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+
+            JSONObject stats = new JSONObject();
+            stats.put("n", statN);
+            stats.put("eventCount", evList.size());
+            JSONArray avgU = new JSONArray(), mxU = new JSONArray();
+            JSONArray avgP = new JSONArray(), mxP = new JSONArray();
+            JSONArray mlA = new JSONArray(), msA = new JSONArray();
+            for (int i = 0; i < 4; i++) {
+                avgU.put(statN > 0 ? Math.round(devSum[i] / statN) : 0);
+                mxU.put(Math.round(devMax[i]));
+                avgP.put(statN > 0 ? Math.round((pctSum[i] / statN) * 100.0) / 100.0 : 0.0);
+                mxP.put(Math.round(pctMax[i] * 100.0) / 100.0);
+                mlA.put(mild[i]);
+                msA.put(miss[i]);
+            }
+            stats.put("avgUs", avgU);
+            stats.put("maxUs", mxU);
+            stats.put("avgPct", avgP);
+            stats.put("maxPct", mxP);
+            stats.put("mild", mlA);
+            stats.put("miss", msA);
+
+            // Sort events strongest-first or newest-first (newest-first matching Live, capped to 80)
+            JSONArray evArr = new JSONArray();
+            for (int i = evList.size() - 1; i >= Math.max(0, evList.size() - 80); i--) {
+                evArr.put(evList.get(i));
+            }
+
+            out.put("ok", true);
+            out.put("name", filename);
+            out.put("meta", meta);
+            out.put("total", statN);
+            out.put("frames", framesArr);
+            out.put("events", evArr);
+            out.put("stats", stats);
+            if (lastValid != null) out.put("latest", lastValid.toJson());
+            return out;
+        } catch (Throwable t) {
+            try { out.put("error", "Load error: " + t.getMessage()); } catch (Exception ignored) {}
+            return out;
+        }
+    }
+
+    private static long parseTimeOfDayMs(String s) {
+        if (s == null || !s.contains(":")) return -1;
+        try {
+            String[] p = s.split(":");
+            if (p.length < 3) return -1;
+            int hh = Integer.parseInt(p[0]);
+            int mm = Integer.parseInt(p[1]);
+            double ss = Double.parseDouble(p[2]);
+            return Math.round((hh * 3600.0 + mm * 60.0 + ss) * 1000.0);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
     public JSONArray listLogs(String query, String fuelFilter) {
         JSONArray arr = new JSONArray();
+        // Ensure legacy *_2102.csv files are cleanly separated into CheryA21_Logs/2102/
+        getBalanceLogDir();
         File dir = getLogDir();
         File[] files = dir.listFiles((d, name) -> name.toLowerCase(Locale.US).endsWith(".csv"));
         if (files == null) return arr;
@@ -293,6 +555,7 @@ public class LogRepository {
         for (File f : files) {
             try {
                 JSONObject meta = readMeta(f);
+                if (isBalanceFile(f, meta)) continue; // Keep 21 02 files strictly in Cyl 2102 tab!
                 String name = f.getName();
                 String car = meta.optString("car", guessCarFromName(name));
                 String fuel = meta.optString("fuel", guessFuelFromName(name));

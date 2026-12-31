@@ -313,6 +313,33 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public String listBalanceLogs() {
+            try {
+                return repo().listBalanceLogs().toString();
+            } catch (Throwable ignored) {
+                return "[]";
+            }
+        }
+
+        @JavascriptInterface
+        public String loadBalanceLog(String filename) {
+            try {
+                return repo().loadBalanceLog(filename).toString();
+            } catch (Throwable t) {
+                return "{\"error\":\"" + esc(t.getMessage()) + "\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean deleteBalanceLog(String filename) {
+            try {
+                return repo().deleteBalanceLog(filename);
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
         public String getLiveTelemetry(long afterSeq) {
             try {
                 if (bound && service != null) return service.getLiveTelemetrySince(afterSeq).toString();
