@@ -301,108 +301,163 @@ public class BoschMe797CheryA21Profile implements VehicleProfile {
         return info;
     }
 
-    /**
-     * Runs a CASCADE-verified Bosch ME7.9.7 KWP2000 Service 0x30 (InputOutputControlByLocalId) actuator test.
-     * Enforces strict KOEO safety (RPM == 0), supports variable hold duration (2..15s, ETB capped at 3s)
-     * with live 21 01 KWP2000 keepalive every 1.5s (prevents 5s P3max drop & logs live b[19]/b[24] flags!),
-     * supports instant cancellation, and ALWAYS sends 30 <id> 00 (ReturnControlToECU) in finally.
-     */
     @Override
-    public String runActuatorTest(ElmTransport elm, String actuatorId, int durationSec,
-                                  java.util.concurrent.atomic.AtomicBoolean cancelFlag) throws IOException {
+    public ActuatorSpec resolveActuator(String actuatorId, int durationSec) throws IOException {
         if (actuatorId == null) throw new IOException("Missing actuator ID");
+        String rawId = actuatorId.trim().toLowerCase(java.util.Locale.US);
+        String baseId = rawId;
+        String paramStr = "";
+        int colon = rawId.indexOf(':');
+        if (colon >= 0) {
+            baseId = rawId.substring(0, colon);
+            paramStr = rawId.substring(colon + 1).trim();
+        }
+
         String lid;
         String startCmd;
         String stopCmd;
         int defaultSec;
-        int maxSec = 15;
+        int maxSec = 600;
         String label;
-        switch (actuatorId.trim().toLowerCase()) {
+        String extraNote = "";
+        switch (baseId) {
             case "mil":
                 lid = "10"; startCmd = "301007FF"; stopCmd = "30100700"; defaultSec = 5; label = "MIL Lamp"; break;
+            case "evap":
+                lid = "11"; startCmd = "301107FF"; stopCmd = "30110700"; defaultSec = 5; label = "EVAP Purge Valve"; break;
             case "fuel_pump":
-                lid = "12"; startCmd = "301207FF"; stopCmd = "30120700"; defaultSec = 5; label = "Fuel Pump Relay"; break;
+                lid = "12"; startCmd = "301207FF"; stopCmd = "30120700"; defaultSec = 5; maxSec = 60; label = "Fuel Pump Relay"; break;
             case "fan1":
                 lid = "13"; startCmd = "301307FF"; stopCmd = "30130700"; defaultSec = 5; label = "Cooling Fan #1"; break;
             case "fan2":
                 lid = "14"; startCmd = "301407FF"; stopCmd = "30140700"; defaultSec = 5; label = "Cooling Fan #2"; break;
             case "ac_clutch":
                 lid = "15"; startCmd = "301507FF"; stopCmd = "30150700"; defaultSec = 5; label = "A/C Clutch"; break;
+            case "o2_heater":
+                lid = "17"; startCmd = "301707FF"; stopCmd = "30170700"; defaultSec = 5; maxSec = 120; label = "O2 Heater (0x17)"; break;
             case "svs":
                 lid = "18"; startCmd = "301807FF"; stopCmd = "30180700"; defaultSec = 5; label = "SVS Lamp"; break;
             case "etb":
-                lid = "1A"; startCmd = "301A05D5"; stopCmd = null; defaultSec = 3; maxSec = 4; label = "Electronic Throttle (ETB)"; break;
+                lid = "1A"; startCmd = "301A05D5"; stopCmd = null; defaultSec = 3; maxSec = 4; label = "ETB Lower-Stop"; break;
+            case "idle_rpm": {
+                int reqRpm = 1200;
+                try { if (!paramStr.isEmpty()) reqRpm = Integer.parseInt(paramStr); } catch (NumberFormatException ignored) {}
+                reqRpm = Math.max(500, Math.min(3000, reqRpm));
+                int rawByte = Math.round(reqRpm / 10.0f);
+                if (rawByte > 255) {
+                    rawByte = 255;
+                    extraNote = " (1-byte max 2550)";
+                }
+                lid = "24";
+                startCmd = String.format(java.util.Locale.US, "302407%02X", rawByte);
+                stopCmd = null;
+                defaultSec = 15;
+                label = "Idle " + reqRpm + " RPM";
+                break;
+            }
+            case "spark_deg": {
+                int reqDeg = 12;
+                try { if (!paramStr.isEmpty()) reqDeg = Integer.parseInt(paramStr); } catch (NumberFormatException ignored) {}
+                reqDeg = Math.max(0, Math.min(20, reqDeg));
+                int rawByte = Math.min(0xFF, 128 + (int) Math.round(reqDeg / 0.75));
+                lid = "23";
+                startCmd = String.format(java.util.Locale.US, "302305%02X", rawByte);
+                stopCmd = null;
+                defaultSec = 15;
+                maxSec = 180;
+                label = "Spark +" + reqDeg + "°";
+                break;
+            }
             default:
                 throw new IOException("Unknown actuator: " + actuatorId);
         }
+        boolean isInf = (durationSec == 0);
+        int holdSec = isInf ? maxSec : Math.max(1, Math.min(maxSec, durationSec > 0 ? durationSec : defaultSec));
+        return new ActuatorSpec(baseId, lid, label, startCmd, stopCmd, holdSec, isInf, extraNote);
+    }
 
-        int holdSec = (durationSec > 0) ? Math.max(1, Math.min(maxSec, durationSec)) : defaultSec;
-        long holdMs = holdSec * 1000L;
-
-        // Strict KOEO safety guard: confirm engine is OFF (RPM == 0) before energizing any actuator!
-        TelemetryFrame check = pollTelemetry(elm, System.currentTimeMillis());
-        if (check != null && check.rpm > 50.0) {
-            throw new IOException("Safety block: Engine is running (" + Math.round(check.rpm)
-                    + " RPM). Turn engine OFF (Key ON, Engine OFF) before testing " + label + ".");
+    @Override
+    public void startActuator(ElmTransport elm, ActuatorSpec spec) throws IOException {
+        String resp = elm.sendCommand(spec.startCmd, 2500);
+        String cleanResp = (resp == null) ? "" : resp.replaceAll("\\s+", "").toUpperCase(java.util.Locale.US);
+        if (cleanResp.contains("7F30") || cleanResp.startsWith("7F")) {
+            throw new IOException("ECU rejected " + spec.label + ": " + decodeKwpNrc(cleanResp)
+                    + " [cmd:" + spec.startCmd + " rx:" + cleanResp + "]");
         }
+        if (!cleanResp.contains("70" + spec.lid)) {
+            throw new IOException("ECU rejected " + spec.label + ": no positive 70" + spec.lid
+                    + " reply [cmd:" + spec.startCmd + " rx:" + (cleanResp.isEmpty() ? "NO DATA" : cleanResp) + "]");
+        }
+    }
 
-        boolean energized = false;
+    @Override
+    public void stopActuator(ElmTransport elm, ActuatorSpec spec) {
+        if (spec == null) return;
+        if (spec.stopCmd != null) {
+            try { elm.sendCommand(spec.stopCmd, 2000); } catch (Throwable ignored) {}
+        }
+        try { elm.sendCommand("30" + spec.lid + "00", 2000); } catch (Throwable ignored) {}
+    }
+
+    @Override
+    public String runActuatorTest(ElmTransport elm, String actuatorId, int durationSec,
+                                  java.util.concurrent.atomic.AtomicBoolean cancelFlag) throws IOException {
+        return runActuatorTest(elm, actuatorId, durationSec, cancelFlag, null);
+    }
+
+    @Override
+    public String runActuatorTest(ElmTransport elm, String actuatorId, int durationSec,
+                                  java.util.concurrent.atomic.AtomicBoolean cancelFlag,
+                                  java.util.function.Consumer<TelemetryFrame> onLiveFrame) throws IOException {
+        ActuatorSpec spec = resolveActuator(actuatorId, durationSec);
+        startActuator(elm, spec);
+        long tStart = System.currentTimeMillis();
+        long holdMs = spec.holdSec * 1000L;
         boolean stoppedEarly = false;
-        String flagSnap = "";
         try {
-            String resp = elm.sendCommand(startCmd, 2500);
-            if (resp.contains("7F30")) {
-                throw new IOException(label + " rejected by ECU (" + resp + ") — ensure Key ON, Engine OFF");
-            }
-            if (!resp.contains("70" + lid)) {
-                throw new IOException(label + " unexpected reply: " + resp);
-            }
-            energized = true;
-
-            long tStart = System.currentTimeMillis();
-            long lastKeepalive = tStart;
+            long lastKeepalive = tStart - 300;
             while (System.currentTimeMillis() - tStart < holdMs) {
                 if (cancelFlag != null && cancelFlag.get()) {
                     stoppedEarly = true;
                     break;
                 }
                 long now = System.currentTimeMillis();
-                // Poll 21 01 every ~1.4s to keep KWP2000 session alive past P3max (5s) AND capture active flags!
-                if (now - lastKeepalive >= 1400) {
+                if (now - lastKeepalive >= 350) {
                     lastKeepalive = now;
                     try {
                         TelemetryFrame live = pollTelemetry(elm, tStart);
-                        if (live != null) {
-                            if (live.rpm > 50.0) {
-                                stoppedEarly = true;
-                                break;
-                            }
-                            if (live.rawHex != null && live.rawHex.length() >= 54) {
-                                String b19 = live.rawHex.substring(38, 40);
-                                String b24 = live.rawHex.substring(48, 50);
-                                flagSnap = " · flags b[19]=0x" + b19 + " b[24]=0x" + b24;
-                            }
-                        }
+                        if (live != null && onLiveFrame != null) onLiveFrame.accept(live);
                     } catch (Throwable ignored) {}
                 }
-                try {
-                    Thread.sleep(150);
-                } catch (InterruptedException ie) {
+                try { Thread.sleep(100); } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                     stoppedEarly = true;
                     break;
                 }
             }
-
             long actualSec = Math.max(1, Math.round((System.currentTimeMillis() - tStart) / 1000.0));
-            return label + (stoppedEarly ? " stopped early (" : " held (") + actualSec + "s)" + flagSnap + " · returned to ECU";
+            return spec.label + spec.extraNote + (stoppedEarly ? " stopped (" : " finished (") + actualSec + "s) · returned to ECU";
         } finally {
-            if (energized) {
-                if (stopCmd != null) {
-                    try { elm.sendCommand(stopCmd, 2000); } catch (Throwable ignored) {}
-                }
-                try { elm.sendCommand("30" + lid + "00", 2000); } catch (Throwable ignored) {}
-            }
+            stopActuator(elm, spec);
+        }
+    }
+
+    private static String decodeKwpNrc(String cleanResp) {
+        int idx = cleanResp.indexOf("7F30");
+        if (idx < 0) idx = cleanResp.indexOf("7F");
+        if (idx < 0 || idx + 6 > cleanResp.length()) return "Negative Response (" + cleanResp + ")";
+        String nrc = cleanResp.substring(idx + 4, idx + 6);
+        switch (nrc) {
+            case "10": return "General Reject (NRC 0x10)";
+            case "11": return "Service Not Supported (NRC 0x11)";
+            case "12": return "Sub-Function / ID Not Supported (NRC 0x12)";
+            case "13": return "Incorrect Message Length (NRC 0x13)";
+            case "21": return "ECU Busy — Repeat Request (NRC 0x21)";
+            case "22": return "Conditions Not Correct (NRC 0x22 — e.g. Engine Running / RPM / ECT / State)";
+            case "31": return "Request Out Of Range (NRC 0x31 — value rejected by ECU)";
+            case "33": return "Security Access Denied (NRC 0x33)";
+            case "78": return "Response Pending (NRC 0x78)";
+            default:   return "KWP Negative Response (NRC 0x" + nrc + ")";
         }
     }
 

@@ -12,7 +12,7 @@
   const TRACE_COLORS = ['#60a5fa', '#34c77b', '#e5a93c', '#e05d5d', '#a78bfa', '#38bdf8', '#f472b6', '#fb923c'];
 
   const DECODED_BYTE_SET = new Set([
-    0,1,2,3,4,5,6, 19,20,21,22,23,26,
+    0,1,2,3,4,5,6, 19,20,21,22,23,26,27,
     31,32,33,34,35,36,37,38,39,40,41,42,43,
     46,47,48,50, 52,53,54,55,56,57,58,59,60,61,64,65,
     66,67,69,70,71,72,73,74,75,76,
@@ -205,8 +205,14 @@
       get: r => r.b ? r.b[0] : 0 },
 
     // --- Status Flags ---
-    { id:'f_fan',    cat:'Status Flags', grp:'Flags', name:'Radiator Cooling Fan', short:'Fan', unit:'', dec:0, flag:true,
+    { id:'f_fan',    cat:'Status Flags', grp:'Flags', name:'Cooling Fan #1 (Low Speed, b[19] bit0)', short:'Fan #1', unit:'', dec:0, flag:true,
       get: r => r.b ? (r.b[19] & 1) : (r.gen[23] || 0) },
+    { id:'f_fan2',   cat:'Status Flags', grp:'Flags', name:'Cooling Fan #2 (High Speed, b[19] bit1)', short:'Fan #2', unit:'', dec:0, flag:true,
+      get: r => r.b ? ((r.b[19] & 2) ? 1 : 0) : 0 },
+    { id:'f_pump',   cat:'Status Flags', grp:'Flags', name:'Fuel Pump Relay (b[20] bit2)', short:'Fuel Pump', unit:'', dec:0, flag:true,
+      get: r => r.b ? ((r.b[20] & 4) ? 1 : 0) : 0 },
+    { id:'f_ac',     cat:'Status Flags', grp:'Flags', name:'A/C Compressor Clutch (b[27] bit0)', short:'A/C Clutch', unit:'', dec:0, flag:true,
+      get: r => r.b ? (r.b[27] & 1) : 0 },
     { id:'f_gear',   cat:'Status Flags', grp:'Flags', name:'Clutch Released / In-Gear', short:'In-Gear', unit:'', dec:0, flag:true,
       get: r => r.b ? ((r.b[20] & 0x80) ? 1 : 0) : 0 },
     { id:'f_idle',   cat:'Status Flags', grp:'Flags', name:'Idle Switch (Closed Throttle)', short:'Idle Sw', unit:'', dec:0, flag:true,
@@ -217,6 +223,8 @@
       get: r => r.b ? ((r.b[21] & 16) ? 1 : 0) : 0 },
     { id:'f_cl',     cat:'Status Flags', grp:'Flags', name:'Closed-Loop Lambda Control', short:'CL', unit:'', dec:0, flag:true,
       get: r => r.b ? (r.b[22] & 1) : (r.gen[22] || 0) },
+    { id:'f_evap_on',cat:'Status Flags', grp:'Flags', name:'EVAP Purge Active Flag (b[22] bit2)', short:'EVAP On', unit:'', dec:0, flag:true,
+      get: r => r.b ? ((r.b[22] & 4) ? 1 : 0) : 0 },
     { id:'f_wot',    cat:'Status Flags', grp:'Flags', name:'WOT Full-Load Enrichment', short:'WOT', unit:'', dec:0, flag:true,
       get: r => r.b ? ((r.b[22] & 16) ? 1 : 0) : 0 },
     { id:'f_armd',   cat:'Status Flags', grp:'ARMD', name:'Torque Damping Flags (b[23])', short:'ARMD', unit:'', dec:0,
@@ -387,11 +395,18 @@
     if (st.source !== 'LIVE') { el.style.display = 'none'; return; }
     try {
       const s = JSON.parse(getBridge().getState());
-      const active = (s.mode === 'LOGGING' || s.mode === 'LIVE_HUD');
-      if (active) {
+      const active = (s.mode === 'LOGGING' || s.mode === 'LIVE_HUD' || s.mode === 'KOEO_READY');
+      const actList = Array.isArray(s.activeActuators) ? s.activeActuators : [];
+      if (actList.length > 0) {
+        const desc = actList.map(a => a.label + ' (' + (a.infinite ? '∞' : (a.remainSec + 's')) + ')').join(' · ');
         el.style.display = 'flex';
-        el.innerHTML = `<span style="font-size:11.5px;color:var(--txt2);"><b>${s.mode === 'LOGGING' ? 'Recording CSV' : 'Live Peek (No CSV)'}</b> · ${st.rows.length} frames · ${(s.hz||0).toFixed(1)} Hz</span>` +
-          (s.mode === 'LIVE_HUD' ? `<button class="btn sm stop-active" onclick="window.setMode('IDLE')">Stop Peek</button>` : `<span class="pill grn">LOGGING</span>`);
+        el.innerHTML = `<span style="font-size:11px;color:#34c77b;"><b>${desc}</b> · ${st.rows.length}f</span>` +
+          `<button class="btn sm stop-active" style="flex:0 0 auto;" onclick="window.stopActuator()">Stop All</button>`;
+      } else if (active) {
+        const mLbl = s.mode === 'LOGGING' ? 'Recording CSV' : (s.mode === 'KOEO_READY' ? 'Connected (No Log)' : 'Live Peek (No CSV)');
+        el.style.display = 'flex';
+        el.innerHTML = `<span style="font-size:11.5px;color:var(--txt2);"><b>${mLbl}</b> · ${st.rows.length} frames · ${(s.hz||0).toFixed(1)} Hz</span>` +
+          (s.mode === 'LOGGING' ? `<span class="pill grn">LOGGING</span>` : `<button class="btn sm stop-active" onclick="window.setMode('IDLE')">Disconnect</button>`);
       } else {
         el.style.display = 'flex';
         el.innerHTML = `<span style="font-size:11.5px;color:var(--txt2);">Stopped (${st.rows.length} buffered)</span>` +

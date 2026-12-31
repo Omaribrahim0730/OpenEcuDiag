@@ -145,6 +145,12 @@ public class MainActivity extends Activity {
                 sp.getString("fuel", "Petrol"),
                 sp.getString("note", "")
         );
+        service.setAdapterConfig(
+                sp.getString("adapterType", "BT_ELM"),
+                sp.getString("espHost", "192.168.4.1"),
+                sp.getString("espBaudPref", "AUTO"),
+                sp.getInt("espLogMaxHz", 20)
+        );
         service.setTtsOptions(sp.getBoolean("ttsHud", false), sp.getBoolean("ttsKnock", true));
         service.setMapCalibration(
                 sp.getFloat("deadtimeMs", 0.70f),
@@ -223,6 +229,23 @@ public class MainActivity extends Activity {
                 if (note != null) ed.putString("note", note.trim());
                 ed.apply();
                 if (bound && service != null) service.setConfig(mac, profileId, car, fuel, note);
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public void saveAdapterConfig(String adapterType, String espHost, String espBaudPref, int espLogMaxHz) {
+            try {
+                String t = (adapterType != null && adapterType.trim().equalsIgnoreCase("ESP_WIFI")) ? "ESP_WIFI" : "BT_ELM";
+                String h = (espHost != null && !espHost.trim().isEmpty()) ? espHost.trim() : "192.168.4.1";
+                String b = (espBaudPref != null && !espBaudPref.trim().isEmpty()) ? espBaudPref.trim().toUpperCase() : "AUTO";
+                int hz = (espLogMaxHz == 10 || espLogMaxHz == 20 || espLogMaxHz == 0) ? espLogMaxHz : 20;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString("adapterType", t)
+                        .putString("espHost", h)
+                        .putString("espBaudPref", b)
+                        .putInt("espLogMaxHz", hz)
+                        .apply();
+                if (bound && service != null) service.setAdapterConfig(t, h, b, hz);
             } catch (Throwable ignored) {}
         }
 

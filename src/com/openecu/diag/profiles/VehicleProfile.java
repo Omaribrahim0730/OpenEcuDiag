@@ -49,9 +49,51 @@ public interface VehicleProfile {
     /** Read ECU identification strings (SW, HW, date, car match, odometer, etc.). */
     Map<String, String> readEcuInfo(ElmTransport elm) throws IOException;
 
-    /** Run a KOEO actuator test (e.g. KWP2000 30 xx) for durationSec seconds. Returns status message. */
+    final class ActuatorSpec {
+        public final String baseId;
+        public final String lid;
+        public final String label;
+        public final String startCmd;
+        public final String stopCmd;
+        public final int holdSec;
+        public final boolean infinite;
+        public final String extraNote;
+
+        public ActuatorSpec(String baseId, String lid, String label, String startCmd, String stopCmd,
+                            int holdSec, boolean infinite, String extraNote) {
+            this.baseId = baseId;
+            this.lid = lid;
+            this.label = label;
+            this.startCmd = startCmd;
+            this.stopCmd = stopCmd;
+            this.holdSec = holdSec;
+            this.infinite = infinite;
+            this.extraNote = extraNote != null ? extraNote : "";
+        }
+    }
+
+    default ActuatorSpec resolveActuator(String actuatorId, int durationSec) throws IOException {
+        throw new IOException("Actuator tests not supported on " + getDisplayName());
+    }
+
+    default void startActuator(ElmTransport elm, ActuatorSpec spec) throws IOException {
+        throw new IOException("Actuator tests not supported on " + getDisplayName());
+    }
+
+    default void stopActuator(ElmTransport elm, ActuatorSpec spec) {
+        // no-op default
+    }
+
+    /** Run an actuator test (e.g. KWP2000 30 xx) for durationSec seconds (0 = infinite hold). */
     default String runActuatorTest(ElmTransport elm, String actuatorId, int durationSec,
                                    java.util.concurrent.atomic.AtomicBoolean cancelFlag) throws IOException {
         throw new IOException("Actuator tests not supported on " + getDisplayName());
+    }
+
+    /** Overload that streams live 21 01 frames back to UI / All Parameters while the actuator is held active. */
+    default String runActuatorTest(ElmTransport elm, String actuatorId, int durationSec,
+                                   java.util.concurrent.atomic.AtomicBoolean cancelFlag,
+                                   java.util.function.Consumer<TelemetryFrame> onLiveFrame) throws IOException {
+        return runActuatorTest(elm, actuatorId, durationSec, cancelFlag);
     }
 }

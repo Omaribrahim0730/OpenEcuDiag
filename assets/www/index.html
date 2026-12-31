@@ -324,53 +324,79 @@
     <div id="infoBox" style="margin-top:8px;font-size:11.5px;"></div>
   </div>
 
-  <!-- Collapsible KOEO Actuator Tests (CASCADE-verified Bosch ME7.9.7 30 xx) -->
+  <!-- Collapsible Actuator Tests (KOEO & Live Running Bosch ME7.9.7 30 xx) -->
   <div class="card">
     <div class="card-hdr" style="cursor:pointer;margin-bottom:0;" onclick="toggleActuatorDrawer()">
-      <span class="title">Actuator Tests (KOEO)</span>
+      <span class="title">Actuator Tests</span>
       <span id="actChevron" style="font-size:11.5px;color:#93c5fd;font-weight:600;">Show ▾</span>
     </div>
     <div id="actDrawer" style="display:none;margin-top:9px;">
-      <div class="row-between" style="margin-bottom:8px;">
-        <span class="sub">Hold duration (KOEO · 0 RPM)</span>
+      <!-- Connect without logging + Hold Duration (5s / 15s / 60s / ∞) -->
+      <div class="row-between" style="margin-bottom:8px;gap:6px;">
+        <button id="btnKoeoConn" class="btn sm accent-tint" style="flex:1;" onclick="toggleKoeoConnect()">Connect (No Log)</button>
         <div class="seg" style="flex:0 0 auto;">
-          <button id="ad2" onclick="setActDur(2)">2s</button>
           <button id="ad5" class="active" onclick="setActDur(5)">5s</button>
-          <button id="ad10" onclick="setActDur(10)">10s</button>
           <button id="ad15" onclick="setActDur(15)">15s</button>
+          <button id="ad60" onclick="setActDur(60)">60s</button>
+          <button id="ad0" onclick="setActDur(0)">∞</button>
         </div>
       </div>
       <div class="grid2" style="gap:6px;margin-bottom:6px;">
-        <button class="btn sm" onclick="runActuator('mil','MIL Lamp')">MIL Lamp</button>
-        <button class="btn sm" onclick="runActuator('svs','SVS Lamp')">SVS Lamp</button>
-        <button class="btn sm" onclick="runActuator('fuel_pump','Fuel Pump Relay')">Fuel Pump Relay</button>
-        <button class="btn sm" onclick="runActuator('ac_clutch','A/C Clutch')">A/C Clutch</button>
-        <button class="btn sm" onclick="runActuator('fan1','Cooling Fan #1')">Cooling Fan #1</button>
-        <button class="btn sm" onclick="runActuator('fan2','Cooling Fan #2')">Cooling Fan #2</button>
+        <button id="act-fan1" class="btn sm" data-lbl="Cooling Fan #1" onclick="runActuator('fan1','Cooling Fan #1')">Cooling Fan #1</button>
+        <button id="act-fan2" class="btn sm" data-lbl="Cooling Fan #2" onclick="runActuator('fan2','Cooling Fan #2')">Cooling Fan #2</button>
+        <button id="act-evap" class="btn sm" data-lbl="EVAP Purge Valve" onclick="runActuator('evap','EVAP Purge Valve')">EVAP Purge Valve</button>
+        <button id="act-fuel_pump" class="btn sm" data-lbl="Fuel Pump Relay" onclick="runActuator('fuel_pump','Fuel Pump Relay')">Fuel Pump Relay</button>
+        <button id="act-ac_clutch" class="btn sm" data-lbl="A/C Clutch" onclick="runActuator('ac_clutch','A/C Clutch')">A/C Clutch</button>
+        <button id="act-o2_heater" class="btn sm" data-lbl="O2 Heater (0x17)" onclick="runActuator('o2_heater','O2 Heater (0x17)')">O2 Heater (0x17)</button>
+        <button id="act-mil" class="btn sm" data-lbl="MIL Lamp" onclick="runActuator('mil','MIL Lamp')">MIL Lamp</button>
+        <button id="act-svs" class="btn sm" data-lbl="SVS Lamp" onclick="runActuator('svs','SVS Lamp')">SVS Lamp</button>
       </div>
-      <div class="row" style="gap:6px;">
-        <button class="btn sm amber" style="flex:1;" onclick="runActuator('etb','Electronic Throttle (ETB)')">ETB Throttle Sweep (3s)</button>
-        <button id="btnActStop" class="btn sm stop-active" style="display:none;" onclick="stopActuator()">Stop Now</button>
+      <!-- Target Idle RPM Slider (500..3000 RPM) + Apply/Stop button -->
+      <div style="background:var(--well);border:1px solid var(--bdr);border-radius:8px;padding:7px 9px;margin-bottom:6px;">
+        <div class="row-between" style="margin-bottom:4px;">
+          <span class="sub">Target Idle RPM (30 24)</span>
+          <span id="lblIdleRpm" style="font-size:12px;font-weight:700;color:#93c5fd;font-variant-numeric:tabular-nums;">1200 RPM</span>
+        </div>
+        <div class="row" style="gap:8px;align-items:center;">
+          <input id="slIdleRpm" type="range" min="500" max="3000" step="50" value="1200" style="flex:1;accent-color:#60a5fa;" oninput="onIdleSlider(this.value)">
+          <button id="act-idle_rpm" class="btn sm" data-lbl="Set 1200" style="min-width:110px;white-space:nowrap;flex:0 0 auto;" onclick="runIdleSlider()">Set 1200</button>
+        </div>
       </div>
-      <div id="actBox" style="margin-top:8px;font-size:11.5px;color:var(--mut);">Tap any actuator with ignition ON and engine OFF. Live b[19]/b[24] flags are captured during hold.</div>
+
+      <!-- Spark Timing Slider (0..20 deg) + Apply/Stop button -->
+      <div style="background:var(--well);border:1px solid var(--bdr);border-radius:8px;padding:7px 9px;margin-bottom:6px;">
+        <div class="row-between" style="margin-bottom:4px;">
+          <span class="sub">Spark Timing (30 23)</span>
+          <span id="lblSparkDeg" style="font-size:12px;font-weight:700;color:#93c5fd;font-variant-numeric:tabular-nums;">+12°</span>
+        </div>
+        <div class="row" style="gap:8px;align-items:center;">
+          <input id="slSparkDeg" type="range" min="0" max="20" step="1" value="12" style="flex:1;accent-color:#60a5fa;" oninput="onSparkSlider(this.value)">
+          <button id="act-spark_deg" class="btn sm" data-lbl="Set +12°" style="min-width:110px;white-space:nowrap;flex:0 0 auto;" onclick="runSparkSlider()">Set +12°</button>
+        </div>
+      </div>
+      <div class="row" style="gap:6px;margin-bottom:6px;">
+        <button id="act-etb" class="btn sm amber" data-lbl="ETB Lower-Stop (3s)" style="flex:1;" onclick="runActuator('etb','ETB Lower-Stop')">ETB Lower-Stop (3s)</button>
+        <button id="btnActStop" class="btn sm stop-idle" style="flex:1;" onclick="stopActuator()">Stop / Return Control</button>
+      </div>
+      <div id="actBox" style="margin-top:8px;font-size:11.5px;color:var(--mut);">Tap Connect (No Log) for instant response. Tap any active glowing button again to stop it immediately.</div>
     </div>
   </div>
 </div>
 
 <!-- ==================== PAGE 2: CYLINDER BALANCE 21 02 ==================== -->
 <div id="pg-cyl" class="page">
-  <div class="card" style="padding:10px 12px;">
-    <div class="card-hdr" style="margin-bottom:7px;">
+  <!-- CARD 1: COMPACT SOURCE BAR -->
+  <div class="card" style="padding:9px 12px;">
+    <div class="card-hdr" style="margin-bottom:6px;">
       <span class="title">21 02 Cylinder Scope</span>
       <span id="cylPausePill" class="pill">IDLE</span>
     </div>
 
-    <div class="seg" style="margin-bottom:7px;">
+    <div class="seg" style="margin-bottom:6px;">
       <button id="cylSrcLive" class="active" onclick="CylScope.setSource('LIVE')">Live ECU</button>
       <button id="cylSrcSaved" onclick="CylScope.setSource('SAVED')">Saved 2102 Logs</button>
     </div>
 
-    <!-- LIVE CONTROLS -->
     <div id="cylLiveControls">
       <div class="row" style="margin-bottom:6px;">
         <button class="btn start" onclick="CylScope.startLive()">
@@ -387,24 +413,14 @@
         </button>
       </div>
       <div class="row">
-        <button class="btn sm" style="flex:1;" onclick="CylScope.resetLive()">
-          <svg class="ic" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
-          Reset
-        </button>
-        <button class="btn sm" style="flex:1;" onclick="CylScope.saveCsv()">
-          <svg class="ic" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-          Save CSV
-        </button>
-        <button class="btn sm" style="flex:1;" onclick="CylScope.saveBaseline()">
-          <svg class="ic" viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
-          Baseline
-        </button>
+        <button class="btn sm" style="flex:1;" onclick="CylScope.resetLive()">Reset</button>
+        <button class="btn sm" style="flex:1;" onclick="CylScope.saveCsv()">Save CSV</button>
+        <button class="btn sm" style="flex:1;" onclick="CylScope.saveBaseline()">Baseline</button>
       </div>
     </div>
 
-    <!-- SAVED 2102 LOG LOADER (collapses to 1 sleek bar after load) -->
     <div id="cylSavedControls" style="display:none;">
-      <div id="cylCompactBar" class="row-between" style="display:none;background:var(--well);border:1px solid var(--bdr);border-radius:8px;padding:6px 9px;gap:8px;">
+      <div id="cylCompactBar" class="row-between" style="display:none;background:var(--well);border:1px solid var(--bdr);border-radius:8px;padding:5px 9px;gap:8px;">
         <span id="cylCompactName" style="font-size:11.5px;color:var(--txt);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;"></span>
         <button class="btn sm" style="padding:3px 9px;" onclick="CylScope.togglePicker(true)">Files ▾</button>
       </div>
@@ -427,56 +443,41 @@
     </div>
   </div>
 
-  <!-- Auto Diagnostic Verdict Card -->
-  <div id="cylVerdictCard" class="card" style="display:none;padding:10px 12px;">
-    <div id="cylVerdictBody"></div>
-  </div>
-
-  <!-- Oscilloscope Card -->
+  <!-- CARD 2: 3-OBJECTIVE SCOPE (IMBALANCE | MISFIRES | RAW) -->
   <div class="card" style="padding:10px 11px;">
     <div class="card-hdr" style="margin-bottom:6px;">
-      <span class="title">Waveform</span>
+      <span class="title">Scope</span>
       <span id="cylScopeMeta" style="font-size:11px;color:#93c5fd;font-weight:600;font-variant-numeric:tabular-nums;">0 frames</span>
     </div>
 
-    <!-- Layout & Smooth Controls -->
-    <div class="row" style="margin-bottom:6px;gap:6px;">
-      <div class="seg" style="flex:1;">
-        <button id="clLanes" class="active" onclick="CylScope.setLayout('LANES')">4-Lane</button>
-        <button id="clOvl" onclick="CylScope.setLayout('OVERLAY')">Overlay</button>
-      </div>
-      <button id="btnCylSmooth" class="btn sm" style="padding:6px 10px;white-space:nowrap;" onclick="CylScope.toggleSmooth()">Smooth: Off</button>
-    </div>
-
-    <!-- Signal Metric Mode -->
+    <!-- Single Clean Objective Switch -->
     <div class="seg" style="margin-bottom:6px;">
-      <button id="cmNET" class="active" onclick="CylScope.setPlotMode('NET')">Net %</button>
-      <button id="cmRAW" onclick="CylScope.setPlotMode('RAW')">Raw %</button>
-      <button id="cmDT" onclick="CylScope.setPlotMode('DT')">ΔT Accel</button>
-      <button id="cmMS" onclick="CylScope.setPlotMode('MS')">Stroke ms</button>
+      <button id="omIMBALANCE" onclick="CylScope.setObjMode('IMBALANCE')">Imbalance</button>
+      <button id="omMISFIRES" class="active" onclick="CylScope.setObjMode('MISFIRES')">Misfires</button>
+      <button id="omRAW" onclick="CylScope.setObjMode('RAW')">Raw</button>
     </div>
 
-    <div class="chip-row" id="cylLegend" style="margin-bottom:6px;"></div>
-
-    <!-- Single-Cycle Colored Firing-Order Inspector (opens on tap / scrub / jump) -->
-    <div id="cylInspectorBox" class="scope-cursor" style="display:none;padding:8px;">
-      <div class="row-between" style="margin-bottom:5px;">
-        <span id="cylInspHdr" style="font-size:11px;font-variant-numeric:tabular-nums;"></span>
-        <button class="btn sm" style="padding:2px 8px;font-size:10.5px;" onclick="CylScope.closeInspector()">Close</button>
+    <!-- Legend + optional Raw ms/% switch (only visible in Raw mode) -->
+    <div class="row-between" style="margin-bottom:6px;gap:6px;flex-wrap:wrap;">
+      <div class="chip-row" id="cylLegend" style="flex:1;"></div>
+      <div id="cylRawUnitBar" class="seg" style="display:none;width:110px;">
+        <button id="ruMS" class="active" style="padding:3px 0;font-size:10.5px;" onclick="CylScope.setRawUnit('MS')">ms</button>
+        <button id="ruPCT" style="padding:3px 0;font-size:10.5px;" onclick="CylScope.setRawUnit('PCT')">Raw %</button>
       </div>
-      <div class="sub" style="font-size:9.5px;margin-bottom:3px;">Single-Cycle Firing Strip (1 → 3 → 4 → 2 · prev / selected / next)</div>
-      <canvas id="cylCycleCanvas" width="640" height="172" style="width:100%;height:86px;border-radius:6px;border:1px solid var(--bdr);display:block;margin-bottom:6px;"></canvas>
-      <div id="cylCycleStrip" style="display:flex;gap:3px;align-items:stretch;"></div>
     </div>
 
+    <!-- Raw / Imbalance tap readout -->
+    <div id="cylRawInspector" class="scope-cursor" style="display:none;padding:7px 9px;"></div>
+
+    <!-- Main Timeline Canvas -->
     <div class="scope-wrap">
-      <canvas id="cylScope" width="720" height="620" style="height:310px;"></canvas>
+      <canvas id="cylScope" width="720" height="450" style="height:225px;"></canvas>
     </div>
 
-    <!-- Resizable X-Axis Controls -->
-    <div class="row" style="margin-top:7px;gap:5px;">
-      <button class="btn sm" onclick="CylScope.zoom(0.65)" style="width:30px;padding:6px 0;">+</button>
-      <button class="btn sm" onclick="CylScope.zoom(1.55)" style="width:30px;padding:6px 0;">−</button>
+    <!-- X-Axis Zoom & Pan -->
+    <div class="row" style="margin-top:6px;gap:5px;">
+      <button class="btn sm" onclick="CylScope.zoom(0.65)" style="width:28px;padding:5px 0;">+</button>
+      <button class="btn sm" onclick="CylScope.zoom(1.55)" style="width:28px;padding:5px 0;">−</button>
       <div class="seg" style="flex:1;">
         <button id="cw10" onclick="CylScope.setWindow(10)">10s</button>
         <button id="cw30" class="active" onclick="CylScope.setWindow(30)">30s</button>
@@ -485,43 +486,61 @@
         <button id="cwAll" onclick="CylScope.setWindow(0)">All</button>
       </div>
     </div>
-
-    <div class="row" style="margin-top:6px;">
+    <div class="row" style="margin-top:5px;">
       <span id="cylRangeTxt" class="sub" style="min-width:96px;font-variant-numeric:tabular-nums;">Window: 30s</span>
       <input id="cylPanSlider" type="range" min="0" max="1000" value="1000" oninput="CylScope.onPanSlider()" style="flex:1;">
       <button id="btnCylLiveJump" class="btn sm accent-tint" style="display:none;" onclick="CylScope.jumpLive()">Live</button>
     </div>
+
+    <!-- HERO SINGLE COLORED FIRING-ORDER LINE (Always visible in Misfires mode!) -->
+    <div id="cylFiringWrap" style="margin-top:9px;padding-top:8px;border-top:1px solid var(--bdr);">
+      <div class="row-between" style="margin-bottom:4px;gap:6px;">
+        <span id="cylFireHdr" style="font-size:11px;font-variant-numeric:tabular-nums;">Single Colored Firing Line (1 → 3 → 4 → 2)</span>
+        <div class="row" style="gap:4px;">
+          <button class="btn sm" style="padding:2px 9px;font-size:12px;" onclick="CylScope.stepCycle(-1)">‹</button>
+          <button class="btn sm" style="padding:2px 9px;font-size:12px;" onclick="CylScope.stepCycle(1)">›</button>
+        </div>
+      </div>
+      <canvas id="cylFiringLine" width="680" height="236" style="width:100%;height:118px;border-radius:7px;border:1px solid var(--bdr);display:block;margin-bottom:6px;"></canvas>
+      <div id="cylCycleStrip" style="display:flex;gap:3px;align-items:stretch;"></div>
+    </div>
   </div>
 
-  <!-- Window-Synced Firing-Order Cylinder Bars -->
-  <div class="card">
-    <div class="card-hdr" style="margin-bottom:8px;">
+  <!-- CARD 3: UNIFIED CYLINDER HEALTH (Verdict + Zero-Sum Quiet Bars + Collapsible Drawers) -->
+  <div class="card" style="padding:10px 12px;">
+    <div id="cylVerdictInline" style="display:none;background:var(--well);border-radius:7px;padding:7px 9px;margin-bottom:8px;"></div>
+
+    <div class="card-hdr" style="margin-bottom:7px;">
       <span id="cylFrames" class="title">Window: 0f · -- RPM</span>
-      <div class="seg" style="width:128px;">
+      <div class="seg" style="width:120px;">
         <button id="csWin" class="active" style="padding:3px 0;font-size:10.5px;" onclick="CylScope.setStatsScope('WIN')">Window</button>
         <button id="csAll" style="padding:3px 0;font-size:10.5px;" onclick="CylScope.setStatsScope('ALL')">Full</button>
       </div>
     </div>
     <div id="cylBars"></div>
-  </div>
 
-  <!-- RPM-Band & Warmup Breakdown Matrix -->
-  <div id="cylMatrixCard" class="card" style="display:none;">
-    <div class="card-hdr">
-      <span class="title">RPM Band &amp; Warmup Breakdown (Net %)</span>
-      <span class="sub">Order 1-3-4-2</span>
+    <!-- Collapsible Drawer 1: RPM & Warmup Breakdown -->
+    <div style="margin-top:9px;padding-top:8px;border-top:1px solid var(--bdr);">
+      <div class="row-between" style="cursor:pointer;" onclick="CylScope.toggleRpmDrawer()">
+        <span class="title" style="font-size:11px;">RPM &amp; Warmup Breakdown</span>
+        <span id="cylRpmChev" style="font-size:11px;color:#93c5fd;font-weight:600;">Show ▾</span>
+      </div>
+      <div id="cylRpmDrawer" style="display:none;margin-top:7px;overflow-x:auto;">
+        <div id="cylMatrixBody"></div>
+      </div>
     </div>
-    <div id="cylMatrixBody" style="overflow-x:auto;"></div>
-  </div>
 
-  <!-- Filterable Root-Cause Spike Feed -->
-  <div class="card">
-    <div class="card-hdr" style="margin-bottom:6px;">
-      <span class="title">Detected Spikes (De-Carried)</span>
-      <span id="cylEvCount" class="pill">0</span>
+    <!-- Collapsible Drawer 2: Misfire Events -->
+    <div style="margin-top:9px;padding-top:8px;border-top:1px solid var(--bdr);">
+      <div class="row-between" style="cursor:pointer;" onclick="CylScope.toggleEvDrawer()">
+        <span class="title" style="font-size:11px;">Misfire Events <span id="cylEvDrawerCnt" class="pill red" style="margin-left:5px;">0</span></span>
+        <span id="cylEvChev" style="font-size:11px;color:#93c5fd;font-weight:600;">Show ▾</span>
+      </div>
+      <div id="cylEvDrawer" style="display:none;margin-top:7px;">
+        <div id="cylEvFilterBar" class="chip-row" style="margin-bottom:6px;"></div>
+        <div id="cylEventList" class="sub">No weak-fire spikes detected.</div>
+      </div>
     </div>
-    <div id="cylEvFilterBar" class="chip-row" style="margin-bottom:7px;"></div>
-    <div id="cylEventList" class="sub">No weak-fire spikes detected. Tap any event to jump to it on the graph.</div>
   </div>
 
   <div id="cylSnapCard" class="card" style="display:none;">
@@ -640,14 +659,46 @@
     <select id="selProfile" onchange="saveCfg()"></select>
     <div id="profDesc" class="sub" style="margin-top:4px;"></div>
 
-    <label>Paired Bluetooth ELM327</label>
-    <div class="row">
-      <select id="selBt" style="flex:1;" onchange="pickBt()"></select>
-      <button class="btn sm" onclick="loadBt()" style="margin-top:4px;">Refresh</button>
+    <label>Diagnostic Adapter</label>
+    <div class="seg" style="margin-top:4px;margin-bottom:6px;">
+      <button id="adpBt" class="active" onclick="setAdapterType('BT_ELM')">Bluetooth ELM327</button>
+      <button id="adpEsp" onclick="setAdapterType('ESP_WIFI')">ESP-01S Wi-Fi K-Line</button>
     </div>
 
-    <label>ELM327 MAC Address</label>
-    <input id="inMac" type="text" value="00:1D:A5:08:B7:16" onchange="saveCfg()">
+    <div id="btAdapterBox">
+      <label style="margin-top:2px;">Paired Bluetooth ELM327</label>
+      <div class="row">
+        <select id="selBt" style="flex:1;" onchange="pickBt()"></select>
+        <button class="btn sm" onclick="loadBt()" style="margin-top:4px;">Refresh</button>
+      </div>
+      <label>ELM327 MAC Address</label>
+      <input id="inMac" type="text" value="00:1D:A5:08:B7:16" onchange="saveCfg()">
+    </div>
+
+    <div id="espAdapterBox" style="display:none;background:var(--well);border:1px solid var(--bdr);border-radius:9px;padding:9px;margin-top:4px;">
+      <div class="sub" style="margin-bottom:6px;">Direct KWP2000 over ULL-RUDP (UDP:23) · Auto EMI fallback 125k → 57.6k → 10.4k · Stroke-dedup 21 02</div>
+      <label style="margin-top:0;">ESP-01S Bridge IP</label>
+      <input id="inEspHost" type="text" value="192.168.4.1" onchange="saveAdapterCfg()">
+      <div class="grid2" style="margin-top:6px;">
+        <div>
+          <label style="margin-top:0;">Target K-Line Baud</label>
+          <select id="selEspBaud" onchange="saveAdapterCfg()">
+            <option value="AUTO">Auto (125k → 57.6k → 10.4k)</option>
+            <option value="125000">125,000 baud (Fastest)</option>
+            <option value="57600">57,600 baud (High EMI)</option>
+            <option value="10400">10,400 baud (Standard)</option>
+          </select>
+        </div>
+        <div>
+          <label style="margin-top:0;">21 01 Log Rate</label>
+          <select id="selEspHz" onchange="saveAdapterCfg()">
+            <option value="20">20 Hz (Balanced)</option>
+            <option value="10">10 Hz (Compact CSV)</option>
+            <option value="0">Max (~46 Hz uncapped)</option>
+          </select>
+        </div>
+      </div>
+    </div>
 
     <div class="grid2">
       <div>
@@ -929,6 +980,26 @@ function updateFuelPills(f) {
   document.getElementById('qCng').className = 'fuel-btn' + (isCng ? ' cng-on' : '');
 }
 
+let adapterType = 'BT_ELM';
+
+function setAdapterType(t) {
+  adapterType = (t === 'ESP_WIFI') ? 'ESP_WIFI' : 'BT_ELM';
+  const btB = document.getElementById('adpBt'), espB = document.getElementById('adpEsp');
+  const btBox = document.getElementById('btAdapterBox'), espBox = document.getElementById('espAdapterBox');
+  if (btB) btB.className = (adapterType === 'BT_ELM' ? 'active' : '');
+  if (espB) espB.className = (adapterType === 'ESP_WIFI' ? 'active' : '');
+  if (btBox) btBox.style.display = (adapterType === 'BT_ELM' ? 'block' : 'none');
+  if (espBox) espBox.style.display = (adapterType === 'ESP_WIFI' ? 'block' : 'none');
+  saveAdapterCfg();
+}
+
+function saveAdapterCfg() {
+  const host = (document.getElementById('inEspHost')?.value || '192.168.4.1').trim();
+  const baud = document.getElementById('selEspBaud')?.value || 'AUTO';
+  const maxHz = parseInt(document.getElementById('selEspHz')?.value || '20', 10);
+  if (B && B.saveAdapterConfig) B.saveAdapterConfig(adapterType, host, baud, isNaN(maxHz) ? 20 : maxHz);
+}
+
 function saveCfg(showAlert) {
   const mac = document.getElementById('inMac').value.trim();
   const prof = document.getElementById('selProfile').value;
@@ -939,6 +1010,7 @@ function saveCfg(showAlert) {
   const po = profiles.find(x => x.id === prof);
   document.getElementById('profDesc').textContent = po ? po.desc : '';
   B.saveConfig(mac, prof, car, fuel, note);
+  saveAdapterCfg();
   if (showAlert) alert('Configuration saved.');
 }
 
@@ -980,16 +1052,91 @@ function toggleActuatorDrawer() {
 }
 function setActDur(sec) {
   actDurSec = sec;
-  [2, 5, 10, 15].forEach(s => {
+  [5, 15, 60, 0].forEach(s => {
     const el = document.getElementById('ad' + s);
     if (el) el.className = (s === sec ? 'active' : '');
   });
 }
+let isKoeoConnected = false;
+let curActiveActMap = {};
+const ACT_BTN_IDS = ['fan1','fan2','evap','fuel_pump','ac_clutch','o2_heater','mil','svs','etb','idle_rpm','spark_deg'];
+function onIdleSlider(val) {
+  const v = parseInt(val, 10) || 1200;
+  const lbl = document.getElementById('lblIdleRpm');
+  if (lbl) lbl.textContent = v + ' RPM';
+  const btn = document.getElementById('act-idle_rpm');
+  if (btn) {
+    btn.setAttribute('data-lbl', 'Set ' + v);
+    if (!curActiveActMap['idle_rpm']) btn.textContent = 'Set ' + v;
+  }
+}
+function onSparkSlider(val) {
+  const v = parseInt(val, 10) || 0;
+  const txt = (v > 0 ? '+' : '') + v + '°';
+  const lbl = document.getElementById('lblSparkDeg');
+  if (lbl) lbl.textContent = txt;
+  const btn = document.getElementById('act-spark_deg');
+  if (btn) {
+    btn.setAttribute('data-lbl', 'Set ' + txt);
+    if (!curActiveActMap['spark_deg']) btn.textContent = 'Set ' + txt;
+  }
+}
+function runIdleSlider() {
+  if (curActiveActMap['idle_rpm']) { runActuator('idle_rpm', 'Target Idle RPM'); return; }
+  const v = parseInt((document.getElementById('slIdleRpm') || {}).value, 10) || 1200;
+  runActuator('idle_rpm:' + v, 'Idle ' + v + ' RPM');
+}
+function runSparkSlider() {
+  if (curActiveActMap['spark_deg']) { runActuator('spark_deg', 'Spark Timing'); return; }
+  const v = parseInt((document.getElementById('slSparkDeg') || {}).value, 10) || 0;
+  runActuator('spark_deg:' + v, 'Spark +' + v + '°');
+}
+
+function updateActuatorButtons(activeList, pendingId) {
+  curActiveActMap = {};
+  (activeList || []).forEach(a => { if (a && a.id) curActiveActMap[a.id] = a; });
+  ACT_BTN_IDS.forEach(id => {
+    const el = document.getElementById('act-' + id);
+    if (!el) return;
+    const baseLbl = el.getAttribute('data-lbl') || el.textContent;
+    const active = curActiveActMap[id];
+    if (active) {
+      el.className = 'btn sm start';
+      el.style.boxShadow = '0 0 0 1px #34c77b';
+      let shortLbl = baseLbl.replace(/^Set\s+/, '');
+      if (id === 'idle_rpm' && active.label) shortLbl = active.label.replace('Idle ', '').replace(' RPM', '');
+      if (id === 'spark_deg' && active.label) shortLbl = active.label.replace('Spark ', '');
+      el.textContent = active.infinite ? (shortLbl + ' · ON ∞') : (shortLbl + ' · ' + (active.remainSec || 0) + 's');
+    } else if (id === pendingId) {
+      el.className = 'btn sm amber';
+      el.style.boxShadow = '';
+      el.textContent = 'Connecting...';
+    } else {
+      el.className = (id === 'etb') ? 'btn sm amber' : 'btn sm';
+      el.style.boxShadow = '';
+      el.textContent = baseLbl;
+    }
+  });
+}
+
+function toggleKoeoConnect() {
+  if (isKoeoConnected) {
+    setMode('IDLE');
+  } else {
+    document.getElementById('actBox').innerHTML = '<span class="c-acc">Connecting to ECU (no log)...</span>';
+    setMode('KOEO_READY');
+  }
+}
 function runActuator(actId, label) {
-  const dur = (actId === 'etb') ? 3 : actDurSec;
-  if (!confirm('Run KOEO Actuator Test: ' + label + ' (' + dur + 's)?\n\nEnsure ignition is ON and engine is OFF (0 RPM).')) return;
+  const baseId = actId.split(':')[0];
+  const dur = (baseId === 'etb') ? 3 : actDurSec;
   const pid = document.getElementById('selProfile').value;
-  document.getElementById('actBox').innerHTML = '<span class="c-acc">Energizing ' + escHtml(label) + ' for ' + dur + 's (0 RPM safety check)...</span>';
+  if (curActiveActMap[baseId]) {
+    document.getElementById('actBox').innerHTML = '<span class="c-amb">Stopping ' + escHtml(label) + '...</span>';
+  } else {
+    const durTxt = (dur === 0) ? '∞ Hold' : (dur + 's');
+    document.getElementById('actBox').innerHTML = '<span class="c-acc">Connecting &amp; activating ' + escHtml(label) + ' (' + durTxt + ') — timer starts once ECU replies...</span>';
+  }
   B.runActuatorTest(pid, actId, label, dur);
 }
 function stopActuator() {
@@ -999,7 +1146,11 @@ function stopActuator() {
 function renderActuatorResult(res) {
   const box = document.getElementById('actBox');
   if (!box || !res) return;
-  box.innerHTML = `<span class="${res.ok ? 'c-grn' : 'c-red'}">${res.ok ? '✓ ' : '✗ '}${escHtml(res.message || '')}</span>`;
+  if (res.ok) {
+    box.innerHTML = `<span class="c-grn">✓ ${escHtml(res.message || '')}</span>`;
+  } else {
+    box.innerHTML = `<div style="background:rgba(224,93,93,.12);border:1px solid rgba(224,93,93,.38);border-radius:7px;padding:7px 9px;color:#fca5a5;line-height:1.35;"><b>✗ Test Rejected / Failed:</b> ${escHtml(res.message || '')}</div>`;
+  }
 }
 
 let syncedInitial = false;
@@ -1009,6 +1160,18 @@ function pollState() {
     if (!syncedInitial && s.mac) {
       syncedInitial = true;
       document.getElementById('inMac').value = s.mac;
+      if (s.adapterType) {
+        adapterType = s.adapterType;
+        const btB = document.getElementById('adpBt'), espB = document.getElementById('adpEsp');
+        const btBox = document.getElementById('btAdapterBox'), espBox = document.getElementById('espAdapterBox');
+        if (btB) btB.className = (adapterType === 'BT_ELM' ? 'active' : '');
+        if (espB) espB.className = (adapterType === 'ESP_WIFI' ? 'active' : '');
+        if (btBox) btBox.style.display = (adapterType === 'BT_ELM' ? 'block' : 'none');
+        if (espBox) espBox.style.display = (adapterType === 'ESP_WIFI' ? 'block' : 'none');
+      }
+      if (s.espHost) document.getElementById('inEspHost').value = s.espHost;
+      if (s.espBaudPref) document.getElementById('selEspBaud').value = s.espBaudPref;
+      if (s.espLogMaxHz != null) document.getElementById('selEspHz').value = String(s.espLogMaxHz);
       if (s.profileId) document.getElementById('selProfile').value = s.profileId;
       if (s.car) document.getElementById('inCar').value = s.car;
       if (s.fuel) { document.getElementById('selFuel').value = s.fuel; updateFuelPills(s.fuel); }
@@ -1031,6 +1194,17 @@ function pollState() {
 
     const isLogging = (s.mode === 'LOGGING');
     const isCyl = (s.mode === 'CYL_BALANCE');
+    isKoeoConnected = (s.mode === 'KOEO_READY');
+    const kb = document.getElementById('btnKoeoConn');
+    if (kb) {
+      if (isKoeoConnected) {
+        kb.className = 'btn sm ' + (s.connected ? 'stop-active' : 'amber');
+        kb.textContent = s.connected ? 'Connected · Disconnect' : 'Connecting...';
+      } else {
+        kb.className = 'btn sm accent-tint';
+        kb.textContent = 'Connect (No Log)';
+      }
+    }
     const dot = document.getElementById('dot');
     dot.className = 'dot' + (isLogging ? ' log' : (s.connected ? ' ok' : (s.mode !== 'IDLE' ? ' warn' : '')));
     document.getElementById('hdrStatus').textContent = s.status || s.mode;
@@ -1047,7 +1221,8 @@ function pollState() {
     if (s.fuelSwitchMsg) { fsb.style.display = 'block'; fsb.textContent = s.fuelSwitchMsg; }
     else { fsb.style.display = 'none'; }
 
-    document.getElementById('liveHz').textContent = (s.hz || 0).toFixed(1) + ' Hz';
+    const badge = (s.adapterType === 'ESP_WIFI' && s.espLinkBadge) ? (s.espLinkBadge + ' · ') : '';
+    document.getElementById('liveHz').textContent = badge + (s.hz || 0).toFixed(1) + ' Hz';
     if (s.logDir) document.getElementById('logDirTxt').textContent = s.logDir;
 
     const af = document.getElementById('activeFileRow');
@@ -1058,8 +1233,13 @@ function pollState() {
     const cb = document.getElementById('cmdBanner');
     if (s.commandBusy && s.commandStatus) { cb.style.display = 'block'; cb.textContent = s.commandStatus; }
     else { cb.style.display = 'none'; }
+    const actList = Array.isArray(s.activeActuators) ? s.activeActuators : [];
     const asb = document.getElementById('btnActStop');
-    if (asb) asb.style.display = s.actuatorActive ? 'inline-flex' : 'none';
+    if (asb) {
+      asb.className = 'btn sm ' + (actList.length > 0 ? 'stop-active' : 'stop-idle');
+      asb.textContent = actList.length > 0 ? ('Stop All (' + actList.length + ')') : 'Stop / Return Control';
+    }
+    updateActuatorButtons(actList, s.pendingActuatorId || '');
 
     const errEl = document.getElementById('liveErr');
     if (s.error && s.mode !== 'IDLE') { errEl.style.display = 'block'; errEl.textContent = s.error; }
